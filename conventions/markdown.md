@@ -2,7 +2,7 @@
 
 Rules for AI agents writing markdown in sentinel-live.
 
-Markdown here is a content-bearing artifact, not formatted prose. The README, the verdict-line documentation, the command files, and any notes are read by humans *and* parsed by other agents — so the structure has to behave as a structure, not just look like one.
+Markdown here is a content-bearing artifact, not formatted prose. The README, the command files, and any notes are read by humans *and* parsed by other agents — so the structure has to behave as a structure, not just look like one.
 
 Each rule has: the rule (imperative), a right/wrong example, and the failure mode if violated.
 
@@ -18,14 +18,14 @@ The H1 names what the file *is*; everything below it elaborates. Do not use H1 a
 
 ```markdown
 # Right
-# Machine-Verb Command Table
+# Machine Command List
 
-## Verb classes
+## When a command is allowed
 ...
 
 # Wrong (multiple H1s for sections)
-# Command Table
-# Verb Classes
+# Command List
+# Allowed States
 # Notes
 ```
 
@@ -47,17 +47,16 @@ A list is a claim that the items are peers and the order is either irrelevant or
 
 ```markdown
 # Right (list — peer items)
-A verb carries four fields: wire form, class, allowed-from states, expected state.
+A command carries three fields: wire string, allowed-from states, expected state.
 
 # Right (prose — items are not peers)
-The class is the load-bearing field; the others qualify it. Realtime verbs
-dispatch immediately regardless of state; stream verbs queue behind an active
-job; the allowed-from set gates whichever class applies.
+The allowed-from set is the load-bearing field; the others qualify it. It gates
+whether the command can run from the machine's current state at all; the wire
+string and expected state only matter once that gate passes.
 
 # Wrong (list of items that aren't peers)
-- wire form
-- class — determines everything else about dispatch
-- allowed-from states
+- wire string
+- allowed-from states — gate everything else
 - expected state
 ```
 
@@ -79,12 +78,12 @@ File paths, function names, command-line invocations, type names, schema fields,
 
 ```markdown
 # Right
-The `home` verb sends `$H` and expects the controller to reach the `Idle` state.
-Run `sentinel-send run job.nc` to stream.
+The `home` command sends `$H` and expects the controller to reach the `Idle` state.
+Run `sentinel-send run job.nc` to send a job.
 
 # Wrong
-The home verb sends $H and expects the controller to reach the Idle state.
-Run sentinel-send run job.nc to stream.
+The home command sends $H and expects the controller to reach the Idle state.
+Run sentinel-send run job.nc to send a job.
 ```
 
 **Failure mode:** prose-rendering pipelines (link extractors, search indexers) treat code-shaped strings as words; copy-paste from rendered output silently mangles the token.
@@ -95,7 +94,7 @@ When referencing a file in the same repo, link it relative to the current file. 
 
 ```markdown
 # Right
-See [the command table](../commands/table.yaml) and [the verdict module](../verify/).
+See [the command list](../commands/commands.yaml) and [the checking module](../check/).
 
 # Wrong
 See https://github.com/qprime/sentinel-live/blob/main/commands/table.yaml
@@ -114,13 +113,13 @@ Frontmatter is for fields a tool consumes (`status:`, `description:`, `argument-
 ```markdown
 # Right (consumed by the command loader)
 ---
-description: Interpret a machine verb and dispatch it against the simulator.
-argument-hint: [verb] [args]
+description: Interpret a machine command and send it to the controller.
+argument-hint: [command] [args]
 ---
 
 # Wrong (consumed by nothing)
 ---
-title: Machine Verbs
+title: Machine Commands
 created: 2026-07-23
 mood: focused
 ---
@@ -166,8 +165,8 @@ A sentence that restates the previous sentence is dead weight. A bullet that say
 
 **Failure mode:** documents become unread because they are too long to read; the load-bearing parts get buried under restated obvious parts.
 
-### When stating a verdict or a machine result, be exact
+### When stating a machine result, be exact
 
-The verdict line is the product. When documenting or drafting one, use exact numbers, exact states, exact tolerances — never "roughly," "about," or "should be fine." A verdict that hedges is a verdict that can't be trusted, and untrustworthy verdicts defeat the entire point of terminal-first, non-visual verification.
+A tool's result line is what Claude reads to decide what's next. When documenting or drafting one, use exact numbers, exact states, exact tolerances — never "roughly," "about," or "should be fine." A result line that hedges is one that can't be trusted, and an untrustworthy line forces a person back to watching the machine, which the printed line exists to avoid.
 
-**Failure mode:** false precision or vague hedging in a result line trains the reader to stop trusting the line, which forces them back to visual inspection the project exists to avoid.
+**Failure mode:** false precision or vague hedging in a result line trains the reader to stop trusting the line.

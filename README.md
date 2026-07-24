@@ -1,98 +1,86 @@
 # sentinel-live
 
-**Speak to Claude; get a trustworthy verdict line back from your CNC machine.**
+**Talk to Claude; it turns what you want into a machined part.**
 
-sentinel-live is the conversational intent layer of the Sentinel CNC family. It turns a general-purpose Claude into a disciplined shop interface: you say "draw a 100mm line" or "home the machine," Claude interprets the intent, a deterministic pipeline compiles and dispatches it to a simulator (a real board later), and a one-line trace verdict tells you exactly what happened. Interpretation is the only probabilistic step; everything after it is deterministic, and Claude never emits G-code.
+sentinel-live is the conversational front-end of the Sentinel CNC family. You say what you want made — "cut a 100mm square with four mounting holes" — and Claude works out what you mean, checks it against what the shop can actually do right now, writes it up as PML, and hands that to mill_ui to compile into G-code. You can also just tell the machine to do something directly — "home," "jog X 10" — and it does that.
 
-## What this is
+The idea is to change CNC from *program the machine* to *instruct the shop assistant*. Interpreting what you mean is the only probabilistic step; everything after it is ordinary deterministic Python calling tools that already exist.
 
-sentinel-live owns the *vocabulary and the dialog* of intent-driven machining, not the machining itself. It is glue: the transforms it drives — compiling part intent to G-code, streaming G-code to a controller, executing that G-code — belong to sibling projects. What lives here is everything that turns loose natural language into a disciplined, verifiable machine action.
+## The two kinds of input
 
-Intent flows through exactly two channels:
+Everything you say is one of two things:
 
-1. **Part intent → PML.** Claude interprets speech into [PML](#vocabulary) — mill_ui's Panel Markup Language — written as a reviewable file in the jobs workspace. The mill_ui compiler (an external dependency, unchanged) turns that PML into validated G-code plus a planned path and metrics. sentinel-send streams the G-code to the controller.
+1. **A part.** "Make a 200x150 panel with a pocket in the middle." Claude turns this into PML — mill_ui's part-description format — as a file you can look at before it runs. mill_ui compiles that PML into G-code plus a plan. This is the main job.
 
-2. **Machine verbs → the command table.** Claude interprets commands like "home the machine" or "jog X ten millimeters" into a closed vocabulary defined by a declarative command table. Each verb carries its wire form, its class (realtime / system / jog / stream), the machine states it is allowed from, and the state it should leave the machine in. The table is data — the single source of truth read at interpretation, verification, and dispatch. Verbs execute via sentinel-send CLI invocations.
+2. **A machine command.** "Home the machine." "Unlock." "Jog X ten millimeters." These are a small, fixed list of things the machine can do directly. Each one is defined in a data file (see [the command list](#the-command-list)) — what to send, when it's allowed, what state the machine should end up in. Claude picks the right one and sends it via sentinel-send.
 
-The design principle underneath both channels is a strict separation of probabilistic and deterministic code. Detecting *what the person wants* is where AI belongs; **doing** it — compiling, dispatching, verifying — is deterministic Python that produces the same result every time. Claude closes the feedback loop the same way a person would at a terminal: it reads the result each component prints and reacts to it.
+Claude interprets; everything after interpretation is deterministic. Claude never writes G-code itself — that only ever comes out of the mill_ui compiler.
 
-### The trace verdict
+## Where the real work is
 
-Trust comes from the verdict, not from watching the machine. After a run, a verification module diffs the simulator's motion trace against mill_ui's planned path — end position within tolerance, per-segment endpoints, absence of alarms, clean state transitions — and prints a single terse line:
+The hard part of this project isn't the pipe from PML to G-code — mill_ui already does that. The hard part is everything that makes the conversation trustworthy, and it's the layers around the pipe:
 
-```
-homed; ran 42 segments; end pos matches plan delta<0.001; no alarms; 38.2s sim time
-```
+**Knowing the shop's state.** What machine, what stock is on it, what tool is loaded, where zero is, what fixtures are in the way. Once the system holds this, it stops asking dumb questions — it already knows the bit is a quarter-inch endmill, so it knows what you can and can't cut right now.
 
-This is deterministic verification, not judgment: plain Python over two artifacts (the trace and the plan), never an LLM asked whether the run "looked right." The short-term goal is exactly this — lie in bed, say the thing, and get a verdict line back from the simulator as fast as possible. Terminal-first, non-visual, trustworthy.
+**Checking feasibility early — when you say it, not when it compiles.** This is the piece that isn't built yet, and it's the one that matters most. Early checking feels like collaboration: *"I can cut that pocket with the bit you've got, but you'll need to switch bits for the roundover."* Late checking feels like a compiler error: *"invalid operation."* Same information, completely different experience. The final safety check at compile time stays — that protects the hardware — but the conversation needs its own check that happens up front.
 
-## Core representation and framework discipline
+**Talking like a person, not an LLM.** Ask one or two questions at a time, prefer yes/no or pick-from-a-list, keep spoken replies short, put detail on a screen, and never re-read back state you've already confirmed. Left alone, an LLM says a thousand words where a focused back-and-forth would do. The rules that prevent that live in the command personas under [.claude/commands/](.claude/commands/).
 
-Two commitments hold the project together.
+## The five layers
 
-**The command table is the machine-verb contract.** Every machine verb is defined once, in a declarative YAML table loaded into frozen dataclasses and validated at construction. Interpretation reads the table to know which verbs exist and what they mean; verification reads it to know the allowed-from and expected states; dispatch reads it to know the wire form and class. Nothing hard-codes a verb string, a wire form, or a state-transition rule outside the table. Adding a verb is a table edit, not a code change.
+This is the shape of the full system. Not all of it exists yet.
 
-**The stdout contract is how the loop closes.** Every component prints one terse, machine-readable result line on stdout; Claude reads that line to decide what to do next. Diagnostics go to a logger on stderr. The result line is a stable, parseable contract surface — golden-tested the way generated output is. Communication stays over stdout until the future coordinator daemon exists; there is no side channel today.
+1. **Conversation** — speech or text into structured intent: what part, how many, where, what finish, what tolerances.
+2. **Shop state** — a live picture of the machine, stock, tool, zero, and fixtures. *(Needs building.)*
+3. **Early feasibility check** — is the request coherent, does it fit the current setup, is it safe? Returns one of: fine / fine-with-assumptions / needs-a-question / can't-do-it. *(Needs building — the missing piece.)*
+4. **PML** — once the request is grounded, write it as PML. A verified description, not a guess.
+5. **Compile + hard safety check** — mill_ui turns PML into G-code and does the final hardware-protecting checks. *(Exists.)*
 
-The hard principle sitting above both: **Claude never emits G-code.** G-code comes only from the mill_ui compiler. No deterministic code path calls an LLM, and no interpretation step is asked to produce controller instructions directly.
+Later layers of the broader Sentinel system — projecting the plan onto the stock with a laser, a camera checking stock and clamp placement, monitoring the cut for trouble — build on this front-end but aren't part of sentinel-live's job.
 
-## How to use
+## What exists and what doesn't
 
-sentinel-live is driven with an AI copilot inside the project tree. The `.claude/commands/` directory carries the working personas:
+**Already works (in mill_ui):**
+
+- PML — the part-description format
+- NL → PML today, via Claude Code
+- PML → G-code compiler, with its safety checks
+- Geometry generators — grids of holes and pockets, concentric patterns
+- SVG export from the geometry
+
+**Still to build (here):**
+
+- The early feasibility check between conversation and PML
+- The shop-state model — first-class, persists across the session
+- The command list for machine commands, and the glue that sends them
+- The dialog discipline that keeps the conversation focused
+
+## How you use it
+
+You drive sentinel-live by talking to Claude inside the project. The personas under [.claude/commands/](.claude/commands/) are working modes:
 
 | Command | Use it to |
 |---------|-----------|
-| `/architect` | Talk through a design decision or tradeoff before writing a spec |
-| `/spec` | Draft a GitHub issue implementation spec |
-| `/engineer` | Implement a feature or fix |
-| `/debug` | Trace a failing run or a wrong verdict to its root cause |
-| `/review` | Review code, the command table, or a spec against the project's discipline |
-| `/invariants` | Extract and maintain the project's load-bearing rules |
-| `/close-out` | Run verification, summarize, and commit |
+| `/architect` | Talk through a design decision before writing it up |
+| `/spec` | Draft a GitHub issue spec |
+| `/engineer` | Build a feature or fix |
+| `/debug` | Track down why something went wrong |
+| `/review` | Review code, the command list, or a spec |
+| `/invariants` | Write down and maintain the rules that can't be broken |
+| `/close-out` | Verify, summarize, and commit |
 
-A typical session is conversational — you describe what you want the machine to do, Claude interprets it into PML or a machine verb, the glue runs it against the simulator, and the verdict comes back:
+## Two things to hold steady
 
-```
-you:    home the machine, then draw a 100mm line along X
-claude: homed; ran 1 segment; end pos matches plan delta<0.001; no alarms; 0.4s sim time
-```
+**The command list is a data file, not code.** Every machine command lives in one place — what it sends, when it's allowed, what state it should leave the machine in. Adding a command is editing that file, not writing new sending code. Nothing hard-codes a command string somewhere else.
 
-Under the hood that is: interpret → author PML / select verb → mill_ui compile → `.nc` + plan → sentinel-send against grblsim → diff trace against plan → print the verdict.
-
-## Structure
-
-```
-sentinel-live/
-├── .claude/commands/   Working personas (architect, engineer, debug, review, spec, invariants, close-out)
-├── conventions/        Python and markdown authoring discipline (the delta from the QPrime baseline)
-├── docs/invariants/    Load-bearing rules — authored and maintained by /invariants
-├── CLAUDE.md           Agent instructions: persona, capabilities, glossary, routing
-└── README.md           This file
-```
-
-The runtime surfaces this project will grow — the command table, the jobs workspace layout, the deterministic glue scripts, and the trace-verdict module — land as the design issues that specify them are built. The load-bearing structural commitments are named above: the command table is the single source of truth for machine verbs, and stdout is the contract every component reports over.
-
-## Scope boundaries
-
-| In scope | Out of scope |
-|----------|--------------|
-| Interpreting speech into PML or a machine verb | Emitting G-code — that is mill_ui's compiler, never Claude |
-| The machine-verb vocabulary and its command table | Reimplementing what mill_ui, sentinel-send, or grblsim already do |
-| Deterministic glue orchestrating compile → dispatch → verify | Owning the compile, the stream, or the controller connection |
-| A trace-vs-plan verdict as the correctness mechanism | LLM-judged "does this look right" verification |
-| Terminal-first, non-visual verification | A live visual view (a future pure-observer on telemetry) |
-| Dialog discipline for spoken/typed intent | A screen UI, projection on stock, or a session shop-state model (later) |
-| stdout as the communication contract | A coordinator daemon owning the controller connection (later) |
-| grblsim over TCP as the development target | Real-hardware control as the near-term target (the seam is designed for it) |
-
-The out-of-scope column is not a roadmap of what is coming — it names what this project deliberately is not. Several of those things *are* coming (a visual observer, a session shop-state model, a coordinator daemon); this project's job is to wear in the vocabulary, dialog rules, and verification UX now, through real use, so those later layers inherit a proven interaction design.
+**Each tool prints its result.** When a step finishes, it prints a short line saying what happened, and Claude reads that line to decide what's next — the same way a person reads the terminal. That's how the loop closes today; there's no other channel between the pieces.
 
 ## Requirements
 
-- Python 3.11+, minimal dependencies (see `pyproject.toml` when the runtime lands)
-- [mill_ui](https://github.com/qprime/mill_ui) — the PML compiler (external dependency)
-- [SentinelSender](https://github.com/qprime/SentinelSender) — the G-code sender and machine-verb executor
-- [grblsim](https://github.com/qprime/sim) — the GRBL protocol simulator, the development-time controller
+- Python 3.11+, minimal dependencies
+- [mill_ui](https://github.com/qprime/mill_ui) — the PML compiler
+- [SentinelSender](https://github.com/qprime/SentinelSender) — sends G-code and runs machine commands
+- [grblsim](https://github.com/qprime/sim) — the GRBL simulator used during development
 
 ## License
 
@@ -102,11 +90,9 @@ This repository is published for portfolio and review purposes. No license is gr
 
 ## Vocabulary
 
-- **PML** — Panel Markup Language, mill_ui's part-intent input format. Claude authors PML as a reviewable file; mill_ui compiles it to validated G-code plus a planned path and metrics.
-- **Machine verb** — a closed-vocabulary command ("home", "jog X 10", "unlock") that Claude interprets into a single entry of the command table.
-- **Command table** — the declarative YAML defining every machine verb: wire form, class, allowed-from states, expected resulting state. The single source of truth, read at interpretation, verification, and dispatch.
-- **Verb class** — realtime / system / jog / stream; governs how and when a verb dispatches to the controller.
-- **Plan** — mill_ui's compiled output alongside the G-code: the planned path and metrics a run is verified against.
-- **Trace** — the simulator's recorded motion: segment endpoints, state transitions, alarms, sim time. Read after the fact for verification.
-- **Verdict** — the one-line pass/fail result diffing trace against plan; the product of a run.
-- **grblsim** — the GRBL 1.1 protocol simulator (Sentinel/sim) that plays the controller over TCP during development.
+- **PML** — Panel Markup Language, mill_ui's part-description format. Claude writes it as a file you can review; mill_ui compiles it to G-code.
+- **Machine command** — one of a small fixed set of direct actions ("home", "jog X 10", "unlock"), each defined in the command list.
+- **Command list** — the data file defining every machine command: what it sends, when it's allowed, what state it should leave the machine in.
+- **Shop state** — the live picture of machine, stock, tool, zero, and fixtures the system reasons against.
+- **Plan** — what mill_ui produces alongside the G-code: the path and metrics for the job.
+- **grblsim** — the GRBL 1.1 simulator that stands in for a real controller during development.

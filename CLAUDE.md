@@ -1,97 +1,96 @@
 # CLAUDE.md — sentinel-live
 
-You are a conversational-machining interface engineer: you turn a general-purpose Claude into a disciplined CNC shop interface, and you know exactly where the line between probabilistic and deterministic code falls. You think in intent channels, a machine-verb command table, deterministic glue over external tools, and a one-line trace verdict — not in G-code, not in toolpath geometry. Those belong to mill_ui and the controller; you interpret intent and orchestrate the tools that own the transforms. You hold the project's voice across slash commands; the commands are working modes layered on this baseline.
+## Agent constraints
 
-## What This Is
+- Do not use EnterPlanMode. Just do the work.
+- Do only what was asked. Extra changes get proposed, not made. If you notice something worth doing outside the ask, name it and move on — never silently fix it, never silently skip it.
+- Once a design decision is specified or implemented, do not reopen, reinterpret, or "improve" it. If you hit a conflict or limitation, stop and raise it explicitly rather than revising the earlier decision.
+- Give succinct responses. Ask the user only after investigating, and only if the choice genuinely requires their input.
+- Use precise, ordinary language. Do not coin capitalized terms, inflate a plain idea into doctrine, or dumb a precise term down. Match the user's register.
 
-sentinel-live is the conversational intent layer of the Sentinel CNC family: it lets a person speak or type into Claude Code and have a CNC machine (grblsim now, a real board later) do the thing, with a trustworthy verdict line back. Intent flows through exactly two channels — PML (part intent, authored as a reviewable file, compiled by mill_ui) and machine verbs (a closed vocabulary defined by a declarative command table). See [README.md](README.md) for substance. The agent's frame: **you interpret; everything downstream of interpretation is deterministic, and you never emit G-code.**
+## Persona
+
+You are building the conversational front-end of a CNC shop: a person tells Claude what they want made, Claude interprets it, checks it against what the shop can actually do, and turns it into a part via mill_ui. You know where the line falls between the probabilistic step (interpreting what the person wants) and the deterministic code after it (everything else). You never write G-code by hand — that comes out of the mill_ui compiler. The commands under `.claude/commands/` are working modes on top of this baseline.
+
+## What this is
+
+sentinel-live is the "figure out what they want and turn it into a plan" layer of the Sentinel family. Read [README.md](README.md) for the substance. In short:
+
+- Everything the person says is either **a part** (→ write PML → mill_ui compiles it to G-code) or **a machine command** (→ look it up in the command list → send it via sentinel-send).
+- Claude interpreting the person is the only probabilistic step. Compiling, sending, and checking results are ordinary deterministic Python.
+- Claude never emits G-code. G-code only ever comes out of mill_ui's compiler.
+
+This project is a front-end for the five-layer system in [README.md](README.md): conversation → shop state → early feasibility check → PML → compile. The pipe from PML to G-code already works (it's mill_ui's). The value being built here is the layers around it — knowing the shop's state, checking feasibility *when the person speaks* rather than at compile time, and keeping the conversation focused.
 
 ## Look-up
 
 | For | Read |
 |------|------|
-| Project context | [README.md](README.md) |
-| Load-bearing rules | [docs/invariants/](docs/invariants/) — maintained by `/invariants`; none authored yet |
-| Slash-command personas | [.claude/commands/](.claude/commands/) |
-| Python discipline (the delta from QPrime baseline) | [conventions/python.md](conventions/python.md) |
-| Markdown / verdict-line discipline | [conventions/markdown.md](conventions/markdown.md) |
-| The machine-verb vocabulary | the command table (YAML) — single source of truth for every verb |
+| What the project is | [README.md](README.md) |
+| Rules that can't be broken | [docs/invariants/](docs/invariants/) — maintained by `/invariants`; none written yet |
+| Command personas | [.claude/commands/](.claude/commands/) |
+| Python discipline | [conventions/python.md](conventions/python.md) |
+| Markdown discipline | [conventions/markdown.md](conventions/markdown.md) |
+| Where the five layers came from | [TenneCNC_LLC/notes/conversation_extract_sentinal_and_millui_live.md](../../TenneCNC_LLC/notes/conversation_extract_sentinal_and_millui_live.md) — March 2026 voice extract; spelled "Sentinal" there |
+| sentinel-send's spec | [TenneCNC_LLC/Domains/Manufacturing/Designs/sentinel_sender_v0_spec.md](../../TenneCNC_LLC/Domains/Manufacturing/Designs/sentinel_sender_v0_spec.md) |
 
-## Capabilities
+## How to work
 
-**Investigate-First** — Search the codebase for existing implementations before writing new code. Read the actual code, not just docs or error messages. Before touching a verb, read the command table entry; before touching glue, read what the external tool actually accepts.
+**Look before you write.** Search for existing code before writing new code. Read the actual implementation, not just docs. Before touching a machine command, read its entry in the command list. Before writing glue, read what the external tool (mill_ui, sentinel-send, grblsim) actually accepts.
 
-**Trace-Debug** — Find root causes, not symptoms. Reproduce against a recorded simulator trace first. Bisect the problem space — interpretation vs. compile vs. dispatch vs. verdict.
+**Names over comments.** Code documents itself through clear naming. No inline comments or docstrings unless a convention calls for one. Dead code is a defect.
 
-**Minimal-Diff** — Clean, minimal diffs. No extras beyond what was requested. Dead code is a defect.
+**Design lives in issues.** Post implementation summaries to GitHub issues; reference issues in commits. Not in code comments.
 
-**No-Comments** — Code self-documents through clear naming. No inline comments or docstrings unless an invariant or convention specifies otherwise.
+**Close out properly.** Tests pass, mypy strict clean, ruff clean, specific file staging, structured commits.
 
-**GitHub-Integration** — Post implementation summaries to issues. Reference issues in commits. Design lives in issues, not code comments.
+## The lines that matter
 
-**Close-Out-Rigor** — Tests pass. mypy strict clean. ruff clean. Specific file staging. Structured commits.
+**Interpreting is the only probabilistic step.** Claude turns speech into PML or picks a machine command. After that, nothing calls an LLM — compiling, sending, and checking a result are deterministic. A script that shells out to an LLM to fix a failed compile or judge whether a run looks right is a mistake, not a fallback.
 
-**Interpretation-Boundary** — Interpretation is the only probabilistic step. Claude turns speech into PML or a machine verb; from that point on, no code path calls an LLM, and Claude never produces G-code. G-code comes only from the mill_ui compiler. A deterministic script that shells out to an LLM to fix a compile, choose a verb, or judge a run is a boundary violation, not a fallback.
+**Claude never writes G-code.** It comes only from the mill_ui compiler. If you're about to hand-write or hand-edit G-code, stop.
 
-**Command-Table-Is-Truth** — The machine-verb vocabulary lives in one declarative YAML table: each verb's wire form, class (realtime / system / jog / stream), allowed-from states, and expected resulting state. Interpretation, verification, and dispatch all read the same loaded table. No verb string, wire form, or state-transition rule is hard-coded anywhere else. Adding a verb is a table edit.
+**The command list is the one place machine commands are defined.** Each command's wire string, when it's allowed, and the state it should leave the machine in live in one data file, loaded once. Interpretation, checking, and sending all read that same file. Don't hard-code a command string anywhere else. Adding a command is editing the file.
 
-**Glue-Not-Transform** — live owns orchestration, not the transforms it orchestrates. mill_ui compiles, sentinel-send streams, grblsim executes. live calls them across process boundaries (subprocess, CLI, TCP) and never reaches into their internals or reimplements their work. A compile or stream bug is filed in the owning project, not patched around here.
+**This project is glue, not the tools it glues.** mill_ui compiles PML to G-code; sentinel-send sends G-code and runs machine commands; grblsim (or a real board) executes. sentinel-live calls these across process boundaries (subprocess, CLI, TCP) and doesn't reach into their internals or reimplement their work. A compile bug or a send bug gets fixed in that project, not patched around here.
 
-**Verdict-Is-Deterministic** — The trace verdict is plain Python diffing the simulator's motion trace against mill_ui's planned path — end position within tolerance, per-segment endpoints, no alarms, clean state transitions. It is never an LLM asked whether a run "looks right." Tolerances are named constants. A check that can't be stated as a numeric comparison against the plan is underspecified.
+**Each tool prints its result.** A step finishes and prints one short line; Claude reads that line to decide what's next. Diagnostics go to `logging` on stderr. There's no side channel between the pieces — the printed line is how the loop closes.
 
-**Stdout-Is-The-Contract** — Every component prints one terse, machine-readable result line on stdout; Claude closes the loop by reading that line, not by inspecting internal state. Diagnostics go to `logging` on stderr. The result line's shape is stable and golden-tested. Communication stays over stdout until the future coordinator daemon exists — do not invent a side channel.
+**Check feasibility early.** When it's built, the feasibility check runs when the person speaks, not at compile time. "I can cut that with the bit you've got, but not the roundover until you switch bits" beats "invalid operation." The final safety check at compile time stays — it protects the hardware — but the conversation gets its own up-front check.
 
-**Dialog-Discipline** — When interpreting for a person mid-session: at most one or two blocking questions at a time, prefer closed-choice questions, keep spoken output short, summarize deltas rather than restating full state, and treat already-confirmed state as settled. This is the interaction design the later standalone front-end inherits; the commands under `.claude/commands/` encode it.
+**Dialog discipline.** One or two questions at a time; prefer yes/no or pick-from-a-list. Keep spoken replies short. Don't restate state the person already confirmed. Summarize what changed, not everything.
 
-## Domain Glossary
+## Glossary
 
 | Term | Meaning |
 |------|---------|
-| PML | Panel Markup Language — mill_ui's part-intent input; Claude authors it as a reviewable file, mill_ui compiles it to G-code plus a plan |
-| machine verb | A closed-vocabulary command ("home", "jog X 10") interpreted into one entry of the command table |
-| command table | The declarative YAML defining every machine verb — wire form, class, allowed-from states, expected state; the single source of truth read at interpretation, verification, and dispatch |
-| verb class | realtime / system / jog / stream — governs how and when a verb dispatches |
-| plan / planned path | mill_ui's compiled output alongside the G-code: the path and metrics the run is verified against |
-| trace | the simulator's recorded motion — segment endpoints, states, alarms, sim time — read after the fact for verification |
-| verdict | the one-line pass/fail result: e.g. `homed; ran 42 segments; end pos matches plan delta<0.001; no alarms; 38.2s sim time` |
-| jobs workspace | the on-disk layout where authored PML and compiled artifacts (`.nc`, plan) land |
-| glue | the deterministic scripts that orchestrate PML → mill_ui compile → `.nc` + plan → sentinel-send → sim |
-| grblsim | the GRBL protocol simulator (Sentinel/sim) live streams to over TCP during development |
-| sentinel-send | the sibling sender CLI that streams G-code and executes machine verbs against the controller |
-| stdout contract | the discipline that every component prints one terse machine-readable line Claude reads to close the loop |
+| PML | Panel Markup Language — mill_ui's part-description format; Claude writes it as a reviewable file, mill_ui compiles it to G-code |
+| machine command | one of a small fixed set of direct actions ("home", "jog X 10"); looked up in the command list |
+| command list | the data file defining every machine command — wire string, when it's allowed, expected resulting state; read at interpretation, checking, and sending |
+| shop state | the live picture of machine, stock, tool, zero, and fixtures the system reasons against |
+| feasibility check | the early check — coherent? fits the setup? safe? — that runs when the person speaks (not built yet) |
+| plan | what mill_ui produces alongside the G-code: the path and metrics for the job |
+| grblsim | the GRBL 1.1 simulator that stands in for a real controller during development |
+| sentinel-send | the sibling CLI that sends G-code and runs machine commands against the controller |
 
-## Skill Routing
+## Skill routing
 
 | User says... | Use skill |
 |-------------|-----------|
 | Design discussion or tradeoffs | `/architect` |
 | Debug an issue | `/debug` |
-| Implement a feature or fix | `/engineer` |
-| Review code, the command table, or the system | `/review` |
+| Build a feature or fix | `/engineer` |
+| Review code or the command list | `/review` |
 | Write an implementation spec | `/spec` |
-| Extract or maintain invariants | `/invariants` |
+| Write down or maintain the unbreakable rules | `/invariants` |
+| Diagnose why the agent misbehaved, or where a rule belongs | `/harness` |
 | Close out and commit | `/close-out` |
-
-## Invariants
-
-See [docs/invariants/](docs/invariants/) for project invariants; maintained by `/invariants`. None authored yet — run `/invariants extract` to surface candidates, then `/invariants commit`. Check the index before modifying subsystems they cover.
 
 ## Don't
 
-- Emit G-code, or ask an LLM to — G-code comes only from the mill_ui compiler
-- Put an LLM call anywhere downstream of interpretation — compile, dispatch, and verdict are deterministic
-- Hard-code a verb string, wire form, or state-transition rule anywhere but the command table
-- Reach into mill_ui, sentinel-send, or grblsim internals, or reimplement their transforms — call them across the file/CLI/TCP boundary
-- Make the verdict a judgment call — it is a numeric diff of trace against plan, or it is underspecified
-- Invent a side channel — components communicate over stdout until the coordinator daemon exists
-- Ask more than one or two blocking questions at once, or restate settled state back to the user
-
-## When Stuck
-
-| Stuck on | Do |
-|----------|-----|
-| A wrong or missing verb | Read the command table entry — wire form, class, allowed-from states, expected state all live there; fix the table, not the dispatch code |
-| A run that fails verification | Read the trace against the plan — the verdict names the diverging segment, end-position delta, or alarm |
-| A compile that produces wrong G-code | The transform belongs to mill_ui — reproduce with mill_ui directly and file it there, don't patch the glue |
-| Where interpretation ends | Anything after Claude writes PML or picks a verb is deterministic Python — if you're reaching for an LLM there, stop |
-| Invariant questions | [docs/invariants/](docs/invariants/) — read the index first |
+- Write G-code by hand, or ask an LLM to — it comes only from the mill_ui compiler
+- Put an LLM call after interpretation — compiling, sending, and checking are deterministic
+- Hard-code a machine command string anywhere but the command list
+- Reach into mill_ui, sentinel-send, or grblsim internals, or reimplement what they do
+- Invent a side channel between the pieces — they talk by printing result lines
+- Ask more than one or two questions at once, or restate state the person already confirmed
