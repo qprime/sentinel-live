@@ -10,7 +10,7 @@ The idea is to change CNC from *program the machine* to *instruct the shop assis
 
 Everything you say is one of two things:
 
-1. **A part.** "Make a 200x150 panel with a pocket in the middle." Claude turns this into PML — mill_ui's part-description format — as a file you can look at before it runs. mill_ui compiles that PML into G-code plus a plan. This is the main job.
+1. **A part.** "Make a 200x150 panel with a pocket in the middle." Claude turns this into PML — mill_ui's part-description format — as a file you can look at before it runs. mill_ui compiles that PML into G-code and a blueprint drawing. You open the drawing and approve the shape; nothing reaches the machine until you do. If it's wrong, Claude rewrites the PML and it compiles again. This is the main job.
 
 2. **A machine command.** "Home the machine." "Unlock." "Jog X ten millimeters." These are a small, fixed list of things the machine can do directly. Each one is defined in a data file (see [the command list](#the-command-list)) — what to send, when it's allowed, what state the machine should end up in. Claude picks the right one and sends it via sentinel-send.
 
@@ -81,7 +81,8 @@ You drive sentinel-live by talking to Claude inside the project. The personas un
 
 ## Requirements
 
-- Python 3.11+, minimal dependencies
+Python 3.11+ and minimal dependencies of its own. sentinel-live is glue, so the tools it drives have to be present and runnable — it doesn't discover them, vendor them, or degrade without them.
+
 - [mill_ui](https://github.com/qprime/mill_ui) — the PML compiler
 - [SentinelSender](https://github.com/qprime/SentinelSender) — sends G-code and runs machine commands
 - [grblsim](https://github.com/qprime/sim) — the GRBL simulator used during development

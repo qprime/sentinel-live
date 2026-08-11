@@ -52,7 +52,9 @@ This project is a front-end for the five-layer system in [README.md](README.md):
 
 **The command list is the one place machine commands are defined.** Each command's wire string, when it's allowed, and the state it should leave the machine in live in one data file, loaded once. Interpretation, checking, and sending all read that same file. Don't hard-code a command string anywhere else. Adding a command is editing the file.
 
-**This project is glue, not the tools it glues.** mill_ui compiles PML to G-code; sentinel-send sends G-code and runs machine commands; grblsim (or a real board) executes. sentinel-live calls these across process boundaries (subprocess, CLI, TCP) and doesn't reach into their internals or reimplement their work. A compile bug or a send bug gets fixed in that project, not patched around here.
+**This project is glue, not the tools it glues.** mill_ui compiles PML to G-code; sentinel-send sends G-code and runs machine commands; grblsim (or a real board) executes. sentinel-live drives these across process boundaries (subprocess, CLI, TCP) and never reimplements their work. A compile bug or a send bug gets fixed in that project, not patched around here.
+
+**PML and G-code are mill_ui's.** live carries PML from Claude to the compiler and never parses, validates, generates, or rewrites it.
 
 **Each tool prints its result.** A step finishes and prints one short line; Claude reads that line to decide what's next. Diagnostics go to `logging` on stderr. There's no side channel between the pieces — the printed line is how the loop closes.
 
@@ -91,6 +93,7 @@ This project is a front-end for the five-layer system in [README.md](README.md):
 - Write G-code by hand, or ask an LLM to — it comes only from the mill_ui compiler
 - Put an LLM call after interpretation — compiling, sending, and checking are deterministic
 - Hard-code a machine command string anywhere but the command list
-- Reach into mill_ui, sentinel-send, or grblsim internals, or reimplement what they do
+- Reimplement what mill_ui, sentinel-send, or grblsim do, or run their work in-process
+- Parse, validate, generate, or rewrite PML; live only carries it to the compiler
 - Invent a side channel between the pieces — they talk by printing result lines
 - Ask more than one or two questions at once, or restate state the person already confirmed
