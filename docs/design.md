@@ -17,6 +17,17 @@ Compilation is a subprocess over the CLI.
 
 Every system running live has mill_ui present and runnable.
 
+## How live sits against sentinel-send
+
+Sending mechanics are sentinel-send's: streaming a job to the controller,
+holding and resuming it, recovering from a checkpoint, and reporting
+controller state. live hands it a G-code file or a machine command and reads
+what it prints.
+
+Sending is a subprocess over the CLI.
+
+Every system running live has sentinel-send present and runnable.
+
 ## The pipeline, front to back
 
 ```
@@ -66,9 +77,10 @@ approve         you open the blueprint SVG. Yes sends. No returns │
 
 Claude reads the printed line at the bottom to decide what is next.
 
-`sentinel-send run` sits behind an ask-permission entry in
-`.claude/settings.json`, so the send cannot execute until you approve the
-prompt.
+Claude invokes live's send, and that call sits behind an ask-permission
+entry in `.claude/settings.json`, so nothing is sent until you answer the
+prompt. The entry lands with [6]. sentinel-send is handed a job and runs
+it; approval happens before it is called.
 
 ## Components
 
@@ -78,7 +90,7 @@ prompt.
 | 1 | Interpret | Claude at runtime — not a module to build. Becomes a real component the moment Claude Code stops being the shell | N/A |
 | 2 | Feasibility check | Early coherence/setup/safety check at speak-time | Blocked — needs shop-state |
 | 4 | Compile glue | Allocate the job directory, write Claude's PML into it, shell out to mill_ui, detect real success, return a typed result | Ready — contract pinned, jobs-workspace layout open |
-| — | Approve | You open the blueprint SVG and say yes or no. Not a module — a permission prompt on the send is what enforces it | N/A |
+| — | Approve | You open the blueprint SVG and say yes or no. Not a module — the ask-permission entry on live's send is what enforces it | N/A |
 | — | Command list | The data file + loader (frozen dataclasses, construction-time validation, golden test) | Ready (structure); contents are CNC facts, authored with review |
 | 6 | Send glue | Load the command list, refuse a command whose allowed-from states do not hold, then shell out to sentinel-send | Blocked — sender has no command path |
 | 7 | Verify | Compare what ran against what was planned; print one line | Ready once [6] lands |

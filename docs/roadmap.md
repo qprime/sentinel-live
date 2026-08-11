@@ -4,9 +4,10 @@
 
 > Home the machine, then engrave a 250 mm compass rose on that panel.
 
-One sentence, both kinds of input. `home` resolves through the command list and
-the machine moves within seconds. The compass rose becomes PML, compiles through
-mill_ui, and runs once you have approved the blueprint.
+One sentence, both kinds of input, run against grblsim. `home` resolves through
+the command list and the controller moves within seconds. The compass rose
+becomes PML, compiles through mill_ui, and runs once you have approved the
+blueprint.
 
 The part is [79_radial_compass_rose](../../../mill_ui/docs/recipes/79_radial_compass_rose/example.pml.yml):
 21 lines of PML, one tool at 1.00mm, 0.3mm deep, one `.nc` file.
