@@ -55,6 +55,10 @@ Later layers of the broader Sentinel system — projecting the plan onto the sto
 - The command list for machine commands, and the glue that sends them
 - The dialog discipline that keeps the conversation focused
 
+## Where this is going
+
+The first thing to prove is the whole path end to end: someone says "home the machine, then engrave a 250mm compass rose on that panel," and the machine does it, with a pen in the collet and a printed line at the end saying what actually ran. Everything past that — remembering what you made last, pointing at the stock and saying "start here," asking for four shelves that fit an opening — builds on the same boundary. [docs/roadmap.md](docs/roadmap.md) lays out that path and what each step needs.
+
 ## How you use it
 
 You drive sentinel-live by talking to Claude inside the project. The personas under [.claude/commands/](.claude/commands/) are working modes:
