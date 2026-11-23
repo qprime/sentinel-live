@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from sentinel_live.commands import load_commands
-from sentinel_live.compile import CompileConfig, CompileOutcome, compile_pml
+from sentinel_live.compile import CompileConfig, CompileOutcome, PlotOptions, compile_pml
 from sentinel_live.feasibility import FeasibilityOutcome, PartRequest, check_part
 from sentinel_live.modes import PartMode
 from sentinel_live.shop import Bounds, read_setup
@@ -23,7 +23,10 @@ logger = logging.getLogger(__name__)
 
 
 def _compile(args: argparse.Namespace) -> int:
-    result = compile_pml(args.input, CompileConfig(args.mill_ui, args.python, args.jobs))
+    if args.plot_stroke_width is not None and not args.plot:
+        raise ValueError("--plot-stroke-width requires --plot")
+    plot = PlotOptions(args.plot_stroke_width) if args.plot else None
+    result = compile_pml(args.input, CompileConfig(args.mill_ui, args.python, args.jobs), plot=plot)
     if result.stderr.strip():
         logger.warning("%s", result.stderr.rstrip())
     if result.diagnostic:
@@ -95,6 +98,8 @@ def _parser() -> argparse.ArgumentParser:
     compile_parser.add_argument("--mill-ui", type=Path, required=True)
     compile_parser.add_argument("--python", type=Path, required=True)
     compile_parser.add_argument("--jobs", type=Path, required=True)
+    compile_parser.add_argument("--plot", action="store_true")
+    compile_parser.add_argument("--plot-stroke-width", type=float)
     compile_parser.set_defaults(handler=_compile)
 
     verify_parser = commands.add_parser("verify", help="Verify a saved operation reply")

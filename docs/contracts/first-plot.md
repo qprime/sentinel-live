@@ -12,7 +12,7 @@ Live takes an explicit mill_ui checkout, compiler interpreter, and jobs director
 | Exit `3` | Design rejected. Retain artifacts for diagnosis and produce no sendable result. |
 | Exit `1` or `2`, failed invocation, or exit `0` with missing or empty required artifacts | Compile error. Explain the missing artifact or process failure. |
 
-Each new compile gets a new revision, including retries from the same PML. A first plot has one continuous contour, one program, and a matching SVG. The fixed-Z option and its supported invocation come from [mill_ui #254](https://github.com/qprime/mill_ui/issues/254). Use the [fixed-Z guarantees](../design.md#fixed-z-plotting) and return an error if the requested mode is unavailable.
+Each new compile gets a new revision, including retries from the same PML. A first plot has one continuous contour, one program, and a matching SVG. Pass `--plot` and the optional `--plot-stroke-width` to mill_ui, then require a matching `.plot.nc` and `.plot.svg` pair. Use the [fixed-Z guarantees](../design.md#fixed-z-plotting) and return an error if the requested mode is unavailable. [mill_ui #254](https://github.com/qprime/mill_ui/issues/254)
 
 ## Approval and submission
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from enum import StrEnum
+from math import isfinite
 from pathlib import Path
 from tempfile import mkdtemp
 
@@ -23,6 +24,16 @@ class CompileConfig:
 
 
 @dataclass(frozen=True)
+class PlotOptions:
+    stroke_width_mm: float | None = None
+
+    def __post_init__(self) -> None:
+        width = self.stroke_width_mm
+        if width is not None and (not isfinite(width) or width <= 0):
+            raise ValueError("Plot stroke width must be finite and positive")
+
+
+@dataclass(frozen=True)
 class CompileResult:
     outcome: CompileOutcome
     output_dir: Path | None = None
@@ -34,16 +45,26 @@ class CompileResult:
     mode: PartMode = PartMode.MILL
 
 
-def compile_pml(source: Path, config: CompileConfig) -> CompileResult:
+def compile_pml(
+    source: Path, config: CompileConfig, *, plot: PlotOptions | None = None
+) -> CompileResult:
+    mode = PartMode.MILL if plot is None else PartMode.PLOT
     input_path = source.absolute()
     if not input_path.is_file():
-        return CompileResult(CompileOutcome.ERROR, diagnostic=f"Input file not found: {input_path}")
+        return CompileResult(
+            CompileOutcome.ERROR, diagnostic=f"Input file not found: {input_path}", mode=mode
+        )
 
     output_dir: Path | None = None
     try:
         jobs_root = config.jobs_root.resolve()
         jobs_root.mkdir(parents=True, exist_ok=True)
         output_dir = Path(mkdtemp(prefix="compile-", dir=jobs_root)) / "output"
+        plot_args: list[str] = []
+        if plot is not None:
+            plot_args.append("--plot")
+            if plot.stroke_width_mm is not None:
+                plot_args.extend(("--plot-stroke-width", str(plot.stroke_width_mm)))
         process = subprocess.run(
             [
                 str(config.python.absolute()),
@@ -53,6 +74,7 @@ def compile_pml(source: Path, config: CompileConfig) -> CompileResult:
                 str(input_path),
                 "--out",
                 str(output_dir),
+                *plot_args,
             ],
             cwd=config.mill_ui_root,
             capture_output=True,
@@ -60,12 +82,14 @@ def compile_pml(source: Path, config: CompileConfig) -> CompileResult:
             encoding="utf-8",
             errors="replace",
         )
-        return _classify_compile(output_dir, process)
+        return _classify_compile(output_dir, process, mode)
     except OSError as error:
-        return CompileResult(CompileOutcome.ERROR, output_dir, diagnostic=str(error))
+        return CompileResult(CompileOutcome.ERROR, output_dir, diagnostic=str(error), mode=mode)
 
 
-def _classify_compile(output_dir: Path, process: subprocess.CompletedProcess[str]) -> CompileResult:
+def _classify_compile(
+    output_dir: Path, process: subprocess.CompletedProcess[str], mode: PartMode
+) -> CompileResult:
     if process.returncode != 0:
         outcome = (
             CompileOutcome.DESIGN_REJECTED if process.returncode == 3 else CompileOutcome.ERROR
@@ -76,10 +100,24 @@ def _classify_compile(output_dir: Path, process: subprocess.CompletedProcess[str
             returncode=process.returncode,
             stderr=process.stderr,
             diagnostic=f"mill_ui exited with code {process.returncode}",
+            mode=mode,
         )
 
     programs = tuple(sorted(output_dir.glob("*.nc")))
     blueprints = tuple(sorted(output_dir.glob("*.svg")))
+    if mode is PartMode.PLOT and not (
+        len(programs) == len(blueprints) == 1
+        and programs[0].name.endswith(".plot.nc")
+        and blueprints[0] == programs[0].with_suffix(".svg")
+    ):
+        return CompileResult(
+            CompileOutcome.ERROR,
+            output_dir,
+            returncode=process.returncode,
+            stderr=process.stderr,
+            diagnostic="mill_ui did not write one matching plot program and preview",
+            mode=mode,
+        )
     for paths, name in ((programs, "program"), (blueprints, "blueprint")):
         if not paths or any(not path.is_file() or path.stat().st_size == 0 for path in paths):
             return CompileResult(
@@ -88,6 +126,7 @@ def _classify_compile(output_dir: Path, process: subprocess.CompletedProcess[str
                 returncode=process.returncode,
                 stderr=process.stderr,
                 diagnostic=f"mill_ui did not write a complete {name} output",
+                mode=mode,
             )
     return CompileResult(
         CompileOutcome.READY,
@@ -96,4 +135,5 @@ def _classify_compile(output_dir: Path, process: subprocess.CompletedProcess[str
         blueprints,
         process.returncode,
         process.stderr,
+        mode=mode,
     )

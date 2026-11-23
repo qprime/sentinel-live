@@ -9,7 +9,7 @@ import pytest
 
 from sentinel_live.approval import approval_matches, confirm_review, prepare_review
 from sentinel_live.cli import main
-from sentinel_live.compile import CompileConfig, CompileOutcome, compile_pml
+from sentinel_live.compile import CompileConfig, CompileOutcome, PlotOptions, compile_pml
 from sentinel_live.modes import PartMode
 
 COMPILER = """
@@ -20,6 +20,8 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument("--input", type=Path, required=True)
 parser.add_argument("--out", type=Path, required=True)
+parser.add_argument("--plot", action="store_true")
+parser.add_argument("--plot-stroke-width", type=float)
 args = parser.parse_args()
 case = args.input.read_text()
 args.out.mkdir()
@@ -30,6 +32,10 @@ if case == "reject":
     sys.exit(3)
 if case == "crash":
     sys.exit(1)
+if args.plot and case == "plot-compiler":
+    (args.out / "part.plot.nc").write_text("G1 X2")
+    (args.out / "part.plot.svg").write_text(f"<svg stroke-width='{args.plot_stroke_width}'/>")
+    sys.exit(0)
 if case != "no-program":
     (args.out / "program.nc").write_text("" if case == "empty" else "G1 X2")
 if case == "two-programs":
@@ -113,6 +119,21 @@ def test_approval_matches_exact_review_revision_and_artifacts(
     result.blueprints[0].write_text("<svg/>")
     result.programs[0].write_text("G1 X3")
     assert not approval_matches(approval, result, "test-machine")
+
+
+def test_plot_uses_explicit_compiler_mode_and_matching_outputs(
+    workspace: tuple[Path, CompileConfig],
+) -> None:
+    source, config = workspace
+    source.write_text("plot-compiler")
+    ready = compile_pml(source, config, plot=PlotOptions(0.5))
+    assert ready.outcome is CompileOutcome.READY
+    assert ready.mode is PartMode.PLOT
+    assert ready.blueprints[0].read_text() == "<svg stroke-width='0.5'/>"
+    source.write_text("valid")
+    wrong_mode = compile_pml(source, config, plot=PlotOptions())
+    assert wrong_mode.outcome is CompileOutcome.ERROR
+    assert not wrong_mode.programs and not wrong_mode.blueprints
 
 
 def test_compile_cli_emits_one_result_line(
