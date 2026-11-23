@@ -18,7 +18,7 @@ Shop state persists across the session and records the machine, stock, tool, wor
 | Area | Start here |
 | --- | --- |
 | Request interpretation, feasibility, and shop state | [Pipeline](#the-pipeline-front-to-back) and [ownership](#ownership) |
-| PML, compile results, and artifacts | [mill_ui CLI contract](#the-mill_ui-compile-contract) |
+| PML, compile results, and artifacts | [mill_ui CLI contract](#the-mill_ui-compile-contract) · [Fixed-Z plotting](#fixed-z-plotting) |
 | Job approval, command admission, and submission | [Pipeline](#the-pipeline-front-to-back) and [SentinelSender boundary](#how-live-sits-against-sentinelsender) |
 | Controller results and job verification | [Verification](#what-7-compares) |
 | Required guarantees and development workflow | [Invariants](invariants/README.md) and [repository instructions](../AGENTS.md) |
@@ -89,7 +89,7 @@ The operator explicitly approves the compiled blueprint before Live can submit i
 
 | # | Component | What it is | Status |
 | --- | --- | --- | --- |
-| — | Project skeleton | `pyproject.toml` (penumbra-shaped), package layout, Ruff, strict mypy, pytest | [Open](https://github.com/qprime/sentinel-live/issues/1) |
+| — | Project skeleton | `pyproject.toml` (penumbra-shaped), package layout, Ruff, strict mypy, pytest | [Open](https://github.com/qprime/sentinel-live/issues/5) |
 | 1 | Interpret | The conversational agent supplies PML or selects a machine command | Provided by the agent host |
 | 2 | Feasibility check | Early coherence, setup, and safety check at speak-time | Blocked on shop state |
 | 4 | Compile glue | Allocate the job directory, write the agent's PML into it, invoke mill_ui, detect success, return a typed result | [Open](https://github.com/qprime/sentinel-live/issues/2) |
@@ -129,7 +129,7 @@ command if the allowed-from states do not hold. Both read the loaded list.
 
 ## The mill_ui compile contract
 
-The initial contract was checked against the compass rose recipe on August 11, 2026. The compile issue predates the current [CLI and exit codes](https://github.com/qprime/mill_ui/blob/main/cli/mill.py#L487-L505). Use the current behavior when implementing the wrapper.
+The initial contract was checked against the compass rose recipe on August 11, 2026. The wrapper follows the current [mill_ui CLI and exit codes](https://github.com/qprime/mill_ui/blob/main/cli/mill.py#L487-L505).
 
 **Invocation** (subprocess over the CLI):
 
@@ -151,30 +151,33 @@ Run with cwd at the mill_ui repo root — it is `python -m`, so the package must
 
 **Accept a compile only when the process reports success and the expected artifacts were written by that invocation.** The current `cli.mill` uses exit code `1` for input, parse, or unexpected errors, `2` for CLI usage errors, and `3` for design errors. A design error can still leave artifacts on disk. A valid part submission requires exit code `0`, a non-empty `.nc` file, and the blueprint for review.
 
+### Fixed-Z plotting
+
+Live passes an explicit plot-output choice to mill_ui when compiling the existing PML. The first version accepts one continuous contour and emits one XY program and a matching SVG preview. The tip follows the design curve on centerline at the design's XY dimensions. An optional stroke width, defaulting to 1.0 mm, controls the preview stroke centered on the curve. The motion path stays identical across stroke widths.
+
+The operator sets the tip height and positions the tip at the contour start before running. The plot program commands zero Z moves, spindle starts, homing, or parking moves. A request that mill_ui cannot compile in plot mode returns an error before approval. Live uses the same approval, submission, and verification steps as for other part requests.
+
+[Upstream mill_ui plot output](https://github.com/qprime/mill_ui/issues/254) owns the CLI and G-code contract. The [Live integration contract](https://github.com/qprime/sentinel-live/issues/4) records the supported invocation once available, and the [first plot ticket](https://github.com/qprime/sentinel-live/issues/8) owns the end-to-end check.
+
 ## Open decisions
 
 **Jobs-workspace layout (needed for [4]).** Where written PML and compiled output live on disk — directory structure, naming, whether one job is one directory. Decide when speccing the compile glue.
 
 **Locating mill_ui (needed for [4]).** The compile subprocess needs mill_ui's repo root as cwd and an interpreter carrying its dependencies. Whether that is a path constant, an environment variable, or a real install is open; the environment is guaranteed to have mill_ui present and runnable either way.
 
-**Multi-`.nc`-per-part → how a job reaches the sender.** mill_ui emits `.nc` files per pass and `sentinel-sender run` takes one file. Options include combining passes into one stream or submitting them in sequence with tool changes. The first demonstration uses one pass and one file.
+**Multi-`.nc`-per-part → how a job reaches the sender.** mill_ui emits `.nc` files per pass and `sentinel-sender run` takes one file. Options include combining passes into one stream or submitting them in sequence with tool changes. The first fixed-Z plot uses one contour and one file.
 
 ## Integration dependencies
 
 - **[6] Send glue** uses SentinelSender's machine commands and controller status. Job submission uses `sentinel-sender run FILE --json`. Confirm the installed CLI and service before integration.
 - **[7] Verify** consumes SentinelSender's structured results. Confirm the fields for sent lines, final state, and alarms against the current contract when specifying verification.
-- **Simulation** exercises the first demonstration with homing and status. Check the simulator revision for `$J=` support before exercising jog and for trace export before implementing the later verification stage.
+- **Simulation** exercises fixed-Z part submission first. The follow-on direct-command scenario also needs homing and status. Check the simulator revision for `$J=` support before exercising jog and for trace export before implementing the later verification stage.
 
 ## Build order
 
-1. **Project skeleton** — prerequisite for everything.
-2. **Compile glue** — depends on the skeleton. Resolve the jobs-workspace layout and validate against the current mill_ui contract.
-3. **Command list** — depends on skeleton. Structure and loader; independent of the compile glue.
-4. **Send glue** — depends on the command list, approval enforcement, and the Sender CLI.
-5. **Verify, first form** — depends on send glue, the command list, and the structured Sender result.
+The [parent issue](https://github.com/qprime/sentinel-live/issues/1) tracks dependencies and verification evidence. Start the Python scaffold and integration contracts in parallel. The first milestone needs compile, approval, part submission, and result verification. The direct-command list and simulated homing scenario follow that first part path.
 
-The feasibility check follows once shop state exists. [7]'s later form follows
-once grblsim exports a trace.
+The feasibility check follows once shop state exists. Motion-trace comparison follows once the simulator can export a trace.
 
 ## Design references
 

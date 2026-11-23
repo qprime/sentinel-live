@@ -2,7 +2,7 @@
 
 Sentinel Live is the planned conversational front end for the Sentinel CNC tools. An operator can describe a part, such as a panel with mounting holes, or request a machine action, such as homing. A conversational agent interprets the request. Deterministic Python coordinates the tools that compile, send, and verify it.
 
-The repository currently contains the design, roadmap, and development workflows. The [Python project skeleton](https://github.com/qprime/sentinel-live/issues/1) and [mill_ui compile wrapper](https://github.com/qprime/sentinel-live/issues/2) are open.
+The repository currently contains the design, roadmap, and development workflows. The [parent issue](https://github.com/qprime/sentinel-live/issues/1) tracks the first operator workflow, including the [Python scaffold](https://github.com/qprime/sentinel-live/issues/5) and [mill_ui compile wrapper](https://github.com/qprime/sentinel-live/issues/2).
 
 ## How it works
 
@@ -11,7 +11,7 @@ The repository currently contains the design, roadmap, and development workflows
 
 The five design layers are conversation, shop state, early feasibility, PML, and compilation. Shop state records the machine, stock, tool, work zero, and fixtures. The early check uses that setup to identify constraints while the operator is still describing the job. mill_ui performs its own validation during compilation. The [design](docs/design.md) shows how approval, sending, and verification fit after compilation.
 
-The [roadmap](docs/roadmap.md) describes the compass rose demonstration in simulation and the path to supervised hardware use. Projection, camera checks, and cut monitoring belong to the broader Sentinel system.
+The [roadmap](docs/roadmap.md) starts with a fixed-Z rectangle in simulation and on supervised hardware. The home-and-compass-rose demonstration follows. Projection, camera checks, and cut monitoring belong to the broader Sentinel system.
 
 ## Dependencies
 
