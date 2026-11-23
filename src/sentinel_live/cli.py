@@ -26,7 +26,8 @@ def _compile(args: argparse.Namespace) -> int:
     if (args.plot_stroke_width is not None or args.plot_svg_stroke is not None) and not args.plot:
         raise ValueError("Plot stroke options require --plot")
     plot = PlotOptions(args.plot_stroke_width, args.plot_svg_stroke) if args.plot else None
-    result = compile_pml(args.input, CompileConfig(args.mill_ui, args.python, args.jobs), plot=plot)
+    config = CompileConfig(args.mill_ui, args.python, args.jobs, machine_profile=args.machine)
+    result = compile_pml(args.input, config, plot=plot)
     if result.stderr.strip():
         logger.warning("%s", result.stderr.rstrip())
     if result.diagnostic:
@@ -98,6 +99,7 @@ def _parser() -> argparse.ArgumentParser:
     compile_parser.add_argument("--mill-ui", type=Path, required=True)
     compile_parser.add_argument("--python", type=Path, required=True)
     compile_parser.add_argument("--jobs", type=Path, required=True)
+    compile_parser.add_argument("--machine", help="Target mill_ui machine profile")
     compile_parser.add_argument("--plot", action="store_true")
     compile_parser.add_argument("--plot-stroke-width", type=float)
     compile_parser.add_argument("--plot-svg-stroke")

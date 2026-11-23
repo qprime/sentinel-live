@@ -20,6 +20,7 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument("--input", type=Path, required=True)
 parser.add_argument("--out", type=Path, required=True)
+parser.add_argument("--machine")
 parser.add_argument("--plot", action="store_true")
 parser.add_argument("--plot-stroke-width", type=float)
 parser.add_argument("--plot-svg-stroke")
@@ -33,7 +34,9 @@ if case == "reject":
     sys.exit(3)
 if case == "crash":
     sys.exit(1)
-if args.plot and case == "plot-compiler":
+if case == "genmitsu-plot" and (not args.plot or args.machine != "genmitsu_4040_pro"):
+    sys.exit(1)
+if args.plot and case in ("plot-compiler", "genmitsu-plot"):
     (args.out / "part.plot.nc").write_text("G1 X2")
     (args.out / "part.plot.svg").write_text(
         f"<svg stroke-width='{args.plot_stroke_width}' id='{args.plot_svg_stroke}'/>"
@@ -162,3 +165,31 @@ def test_compile_cli_emits_one_result_line(
     output = capsys.readouterr()
     assert len(output.out.splitlines()) == 1
     assert json.loads(output.out)["outcome"] == "ready"
+
+
+def test_compile_cli_passes_explicit_plot_machine(
+    workspace: tuple[Path, CompileConfig], capsys: pytest.CaptureFixture[str]
+) -> None:
+    source, config = workspace
+    source.write_text("genmitsu-plot")
+    assert (
+        main(
+            [
+                "compile",
+                str(source),
+                "--mill-ui",
+                str(config.mill_ui_root),
+                "--python",
+                str(config.python),
+                "--jobs",
+                str(config.jobs_root),
+                "--plot",
+                "--machine",
+                "genmitsu_4040_pro",
+            ]
+        )
+        == 0
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert result["outcome"] == "ready"
+    assert result["mode"] == "plot"

@@ -21,6 +21,7 @@ class CompileConfig:
     mill_ui_root: Path
     python: Path
     jobs_root: Path
+    machine_profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,13 +64,15 @@ def compile_pml(
         jobs_root = config.jobs_root.resolve()
         jobs_root.mkdir(parents=True, exist_ok=True)
         output_dir = Path(mkdtemp(prefix="compile-", dir=jobs_root)) / "output"
-        plot_args: list[str] = []
+        compiler_args: list[str] = []
+        if config.machine_profile is not None:
+            compiler_args.extend(("--machine", config.machine_profile))
         if plot is not None:
-            plot_args.append("--plot")
+            compiler_args.append("--plot")
             if plot.stroke_width_mm is not None:
-                plot_args.extend(("--plot-stroke-width", str(plot.stroke_width_mm)))
+                compiler_args.extend(("--plot-stroke-width", str(plot.stroke_width_mm)))
             if plot.svg_stroke_id is not None:
-                plot_args.extend(("--plot-svg-stroke", plot.svg_stroke_id))
+                compiler_args.extend(("--plot-svg-stroke", plot.svg_stroke_id))
         process = subprocess.run(
             [
                 str(config.python.absolute()),
@@ -79,7 +82,7 @@ def compile_pml(
                 str(input_path),
                 "--out",
                 str(output_dir),
-                *plot_args,
+                *compiler_args,
             ],
             cwd=config.mill_ui_root,
             capture_output=True,

@@ -14,6 +14,8 @@ Live takes an explicit mill_ui checkout, compiler interpreter, and jobs director
 
 Each new compile gets a new revision, including retries from the same PML. A first plot has one continuous contour, one program, and a matching SVG. Pass `--plot` and the optional `--plot-stroke-width` to mill_ui, then require a matching `.plot.nc` and `.plot.svg` pair. Use the [fixed-Z guarantees](../design.md#fixed-z-plotting) and return an error if the requested mode is unavailable. [mill_ui #254](https://github.com/qprime/mill_ui/issues/254)
 
+For the supervised Genmitsu plot, invoke `sentinel-live compile` with `--plot --machine genmitsu_4040_pro`. Live forwards the machine profile to mill_ui for travel validation. Confirm the same target at review and verify the preview's G54 start on the installed machine before sending.
+
 ## Approval and submission
 
 1. Show the operator the SVG for the exact compile revision together with the target machine and the mode. Ask for explicit approval of that revision. Declining, recompiling, changing the mode or target, or changing the SVG or program invalidates the approval.
