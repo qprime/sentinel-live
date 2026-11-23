@@ -1,0 +1,5 @@
+[[command]]
+name = "home"
+allowed_from = ["Idle", "Alarm"]
+expected_state = "Idle"
+requires_machine_reference = true

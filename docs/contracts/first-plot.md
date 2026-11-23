@@ -4,7 +4,7 @@ This is the proposed first-delivery contract for [issue #4](https://github.com/q
 
 ## Compile and artifact handoff
 
-Live takes an explicit mill_ui checkout, compiler interpreter, and jobs directory. Invoke `python -m cli.mill --input <pml> --out <output>` from the checkout using that interpreter. Use separate `input/` and `output/` directories under a new job revision. The output directory is private to that compile because mill_ui's default CLI behavior cleans it. Keep the compiler's stderr for diagnostics.
+Live takes an explicit mill_ui checkout, compiler interpreter, and jobs directory. Invoke `python -m cli.mill --input <pml> --out <output>` from the checkout using that interpreter. Keep PML at its authored path so relative assets remain available. Create a private `output/` directory under a new revision because mill_ui's default CLI behavior cleans its output directory. Keep the compiler's stderr for diagnostics.
 
 | Compiler result | Live result |
 | --- | --- |

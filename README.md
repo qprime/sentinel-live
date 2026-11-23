@@ -2,7 +2,7 @@
 
 Sentinel Live is the planned conversational front end for the Sentinel CNC tools. An operator can describe a part, such as a panel with mounting holes, or request a machine action, such as homing. A conversational agent interprets the request. Deterministic Python coordinates the tools that compile, send, and verify it.
 
-The repository currently contains the design, roadmap, and development workflows. The [parent issue](https://github.com/qprime/sentinel-live/issues/1) tracks the first operator workflow, including the [Python scaffold](https://github.com/qprime/sentinel-live/issues/5) and [mill_ui compile wrapper](https://github.com/qprime/sentinel-live/issues/2).
+The Python package provides offline compilation, review records, and verification of saved operation replies. The [parent issue](https://github.com/qprime/sentinel-live/issues/1) tracks the first operator workflow.
 
 ## How it works
 
@@ -21,9 +21,34 @@ The planned Live package targets Python 3.11 or newer. Its external tools are in
 - [SentinelSender](https://github.com/qprime/SentinelSender) runs jobs and machine commands and reports controller state.
 - [grblsim](https://github.com/qprime/sim) provides a GRBL simulator for development.
 
+## Offline use
+
+Compile an existing PML file with an installed mill_ui checkout and its Python environment. The command prints one JSON result line with the new program and blueprint paths and sends compiler diagnostics to stderr.
+
+```sh
+sentinel-live compile part.pml.yml --mill-ui ~/Code/mill_ui \
+  --python ~/Code/mill_ui/.venv/bin/python --jobs ./jobs
+```
+
+Use `sentinel-live verify --help` for saved Sender JSON replies and `sentinel-live check-command --help` for checks against a saved status reply. `check-part` accepts a [saved shop snapshot](docs/design.md#shop-setup-and-early-feasibility) and XY bounds in work coordinates. These commands operate on local files.
+
 ## Development
 
 Start with [AGENTS.md](AGENTS.md) for repository instructions and links to the workflows for specifying, implementing, verifying, diagnosing, and reviewing a change. Use the [design](docs/design.md) to locate an integration boundary and the [invariants](docs/invariants/README.md) to check the guarantees it must preserve.
+
+From a clean checkout with Python 3.11 or newer:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install ".[dev]"
+python -m ruff check .
+python -m ruff format --check .
+python -m mypy --strict src
+python -m pytest
+```
+
+The same checks run in CI. The test suite uses fixtures at the external tool boundaries and runs without a controller or sibling tools.
 
 ## License
 

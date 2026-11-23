@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from enum import StrEnum
+from math import isfinite
+from typing import cast
+
+from sentinel_live.commands import MachineCommand
+
+SENDER_SCHEMA_VERSION = 1
+
+
+class VerificationOutcome(StrEnum):
+    COMPLETED = "completed"
+    PENDING = "pending"
+    REJECTED = "rejected"
+    FAILED = "failed"
+    UNCERTAIN = "uncertain"
+
+
+@dataclass(frozen=True)
+class OperationIdentity:
+    service_id: str
+    operation_id: str
+    run_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.service_id or not self.operation_id or self.run_id == "":
+            raise ValueError("Service, operation, and supplied run IDs must be nonempty")
+
+
+@dataclass(frozen=True)
+class Verification:
+    identity: OperationIdentity
+    outcome: VerificationOutcome = VerificationOutcome.UNCERTAIN
+    expected_lines: int | None = None
+    completed_lines: int | None = None
+    controller_state: str | None = None
+    alarm: int | None = None
+    diagnostic: str = ""
+
+    def result_line(self) -> str:
+        return json.dumps(
+            {
+                "step": "verify",
+                "outcome": self.outcome,
+                "operation_id": self.identity.operation_id,
+                "run_id": self.identity.run_id,
+                "expected_lines": self.expected_lines,
+                "completed_lines": self.completed_lines,
+                "controller_state": self.controller_state,
+                "alarm": self.alarm,
+            },
+            separators=(",", ":"),
+        )
+
+
+def _object(value: object) -> Mapping[str, object]:
+    if isinstance(value, dict):
+        return cast(dict[str, object], value)
+    return {}
+
+
+def _load(raw: str) -> Mapping[str, object]:
+    return _object(json.loads(raw))
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _matches_service(reply: Mapping[str, object], service_id: str) -> bool:
+    return (
+        _count(reply.get("schema_version")) == SENDER_SCHEMA_VERSION
+        and reply.get("service_id") == service_id
+    )
+
+
+def command_allowed(command: MachineCommand, raw: str, service_id: str) -> bool:
+    try:
+        reply = _load(raw)
+    except (ValueError, RecursionError):
+        return False
+    state = _object(reply.get("state"))
+    controller = _object(state.get("controller"))
+    return (
+        _matches_service(reply, service_id)
+        and reply.get("outcome") == "completed"
+        and state.get("connection") == "ready"
+        and controller.get("fresh") is True
+        and controller.get("state") in command.allowed_from
+    )
+
+
+def _terminal_check(reply: Mapping[str, object], report: Verification) -> Verification | None:
+    identity = report.identity
+    outcome = reply.get("outcome")
+    operation_id = reply.get("operation_id")
+    run_id = reply.get("run_id")
+    if (
+        not _matches_service(reply, identity.service_id)
+        or (operation_id is not None and operation_id != identity.operation_id)
+        or (run_id is not None and run_id != identity.run_id)
+    ):
+        return replace(report, diagnostic="Reply schema or operation identity did not match")
+
+    message = reply.get("reason")
+    reason = message if isinstance(message, str) and message else f"Sender outcome: {outcome}"
+    if outcome in ("rejected", "conflict"):
+        return replace(report, outcome=VerificationOutcome.REJECTED, diagnostic=reason)
+    if outcome in ("failed", "cancelled", "stopped", "aborted", "interrupted", "unavailable"):
+        return replace(report, outcome=VerificationOutcome.FAILED, diagnostic=reason)
+    if operation_id != identity.operation_id or run_id != identity.run_id:
+        return replace(report, diagnostic="Reply lacks the expected operation or run identity")
+    if outcome == "accepted":
+        return replace(report, outcome=VerificationOutcome.PENDING, diagnostic=reason)
+    if outcome != "completed":
+        return replace(report, diagnostic=reason)
+    return None
+
+
+def _result_details(
+    reply: Mapping[str, object], report: Verification
+) -> tuple[Mapping[str, object], Verification]:
+    state = _object(reply.get("state_after"))
+    controller = _object(state.get("controller"))
+    state_name = controller.get("state")
+    return state, replace(
+        report,
+        controller_state=state_name if isinstance(state_name, str) else None,
+        alarm=_count(state.get("alarm")),
+    )
+
+
+def _confirmed_state(state: Mapping[str, object], expected: str) -> bool:
+    controller = _object(state.get("controller"))
+    return (
+        controller.get("fresh") is True
+        and controller.get("state") == expected
+        and "alarm" in state
+        and state["alarm"] is None
+    )
+
+
+def verify_part(raw: str, identity: OperationIdentity) -> Verification:
+    report = Verification(identity)
+    if identity.run_id is None:
+        return replace(report, diagnostic="Part verification requires a run ID")
+    try:
+        reply = _load(raw)
+    except (ValueError, RecursionError):
+        return replace(report, diagnostic="Sender reply is not valid JSON")
+    state, report = _result_details(reply, report)
+    terminal = _terminal_check(reply, report)
+    if terminal is not None:
+        return terminal
+
+    job = _object(state.get("job"))
+    progress = _object(job.get("progress"))
+    expected = _count(job.get("total_lines"))
+    completed = _count(progress.get("completed"))
+    report = replace(report, expected_lines=expected, completed_lines=completed)
+    if (
+        job.get("run_id") != identity.run_id
+        or job.get("state") != "completed"
+        or not _confirmed_state(state, "Idle")
+        or not expected
+        or any(
+            _count(progress.get(k)) != expected for k in ("transmitted", "accepted", "completed")
+        )
+    ):
+        return replace(report, diagnostic="Terminal reply lacks confirmed completion evidence")
+    return replace(report, outcome=VerificationOutcome.COMPLETED)
+
+
+def _verified_machine_reference(state: Mapping[str, object]) -> bool:
+    position = _object(_object(state.get("position")).get("machine"))
+    for axis in ("x_mm", "y_mm", "z_mm"):
+        value = position.get(axis)
+        if type(value) is not int and not (isinstance(value, float) and isfinite(value)):
+            return False
+    return state.get("machine_reference") is True
+
+
+def verify_command(raw: str, identity: OperationIdentity, command: MachineCommand) -> Verification:
+    report = Verification(identity)
+    try:
+        reply = _load(raw)
+    except (ValueError, RecursionError):
+        return replace(report, diagnostic="Sender reply is not valid JSON")
+    state, report = _result_details(reply, report)
+    terminal = _terminal_check(reply, report)
+    if terminal is not None:
+        return terminal
+    if not _confirmed_state(state, command.expected_state) or (
+        command.requires_machine_reference and not _verified_machine_reference(state)
+    ):
+        return replace(report, diagnostic="Terminal reply lacks required command evidence")
+    return replace(report, outcome=VerificationOutcome.COMPLETED)

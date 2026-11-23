@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from pathlib import Path
+
+from sentinel_live.commands import load_commands
+from sentinel_live.compile import CompileConfig, CompileOutcome, compile_pml
+from sentinel_live.feasibility import FeasibilityOutcome, PartRequest, check_part
+from sentinel_live.modes import PartMode
+from sentinel_live.shop import Bounds, read_setup
+from sentinel_live.verify import (
+    OperationIdentity,
+    Verification,
+    VerificationOutcome,
+    command_allowed,
+    verify_command,
+    verify_part,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _compile(args: argparse.Namespace) -> int:
+    result = compile_pml(args.input, CompileConfig(args.mill_ui, args.python, args.jobs))
+    if result.stderr.strip():
+        logger.warning("%s", result.stderr.rstrip())
+    if result.diagnostic:
+        logger.warning("%s", result.diagnostic)
+    print(
+        json.dumps(
+            {
+                "step": "compile",
+                "outcome": result.outcome,
+                "mode": result.mode,
+                "output_dir": str(result.output_dir) if result.output_dir is not None else None,
+                "programs": [str(path) for path in result.programs],
+                "blueprints": [str(path) for path in result.blueprints],
+                "returncode": result.returncode,
+            },
+            separators=(",", ":"),
+        )
+    )
+    if result.outcome is CompileOutcome.DESIGN_REJECTED:
+        return 3
+    return int(result.outcome is not CompileOutcome.READY)
+
+
+def _verify(args: argparse.Namespace) -> int:
+    identity = OperationIdentity(args.service_id, args.operation_id, args.run_id)
+    try:
+        raw = args.reply.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        result = Verification(identity, diagnostic=str(error))
+    else:
+        if args.command is not None:
+            command = load_commands().find(args.command)
+            if command is None:
+                raise ValueError(f"Unknown command: {args.command}")
+            result = verify_command(raw, identity, command)
+        else:
+            result = verify_part(raw, identity)
+    if result.diagnostic:
+        logger.warning("%s", result.diagnostic)
+    print(result.result_line())
+    if result.outcome is VerificationOutcome.PENDING:
+        return 4
+    return int(result.outcome is not VerificationOutcome.COMPLETED)
+
+
+def _check(args: argparse.Namespace) -> int:
+    request = PartRequest(Bounds(*args.bounds), args.mode, args.tool_id)
+    result = check_part(request, read_setup(args.setup))
+    print(json.dumps({"step": "check", "outcome": result.outcome, "detail": result.detail}))
+    return int(
+        result.outcome not in (FeasibilityOutcome.READY, FeasibilityOutcome.WITH_ASSUMPTIONS)
+    )
+
+
+def _check_command(args: argparse.Namespace) -> int:
+    command = load_commands().find(args.command)
+    allowed = command is not None and command_allowed(
+        command, args.status.read_text(encoding="utf-8"), args.service_id
+    )
+    print(json.dumps({"step": "check_command", "outcome": "allowed" if allowed else "rejected"}))
+    return int(not allowed)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="sentinel-live")
+    commands = parser.add_subparsers(required=True)
+    compile_parser = commands.add_parser("compile", help="Compile an authored PML file")
+    compile_parser.add_argument("input", type=Path)
+    compile_parser.add_argument("--mill-ui", type=Path, required=True)
+    compile_parser.add_argument("--python", type=Path, required=True)
+    compile_parser.add_argument("--jobs", type=Path, required=True)
+    compile_parser.set_defaults(handler=_compile)
+
+    verify_parser = commands.add_parser("verify", help="Verify a saved operation reply")
+    verify_parser.add_argument("reply", type=Path)
+    verify_parser.add_argument("--service-id", required=True)
+    verify_parser.add_argument("--operation-id", required=True)
+    operation = verify_parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--run-id")
+    operation.add_argument("--command")
+    verify_parser.set_defaults(handler=_verify)
+
+    check_parser = commands.add_parser(
+        "check-part", help="Check XY bounds against saved shop setup"
+    )
+    check_parser.add_argument("setup", type=Path)
+    check_parser.add_argument("--bounds", nargs=4, type=float, required=True)
+    check_parser.add_argument("--mode", type=PartMode, choices=list(PartMode), required=True)
+    check_parser.add_argument("--tool-id")
+    check_parser.set_defaults(handler=_check)
+
+    command_parser = commands.add_parser(
+        "check-command", help="Check a command against saved status"
+    )
+    command_parser.add_argument("command")
+    command_parser.add_argument("status", type=Path)
+    command_parser.add_argument("--service-id", required=True)
+    command_parser.set_defaults(handler=_check_command)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(format="%(message)s")
+    parser = _parser()
+    args = parser.parse_args(argv)
+    try:
+        result: int = args.handler(args)
+    except (ValueError, OSError, RecursionError) as error:
+        parser.error(str(error))
+    return result

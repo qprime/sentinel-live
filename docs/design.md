@@ -17,7 +17,7 @@ Shop state persists across the session and records the machine, stock, tool, wor
 
 | Area | Start here |
 | --- | --- |
-| Request interpretation, feasibility, and shop state | [Pipeline](#the-pipeline-front-to-back) and [ownership](#ownership) |
+| Request interpretation, feasibility, and shop state | [Pipeline](#the-pipeline-front-to-back) · [Shop setup](#shop-setup-and-early-feasibility) |
 | PML, compile results, and artifacts | [mill_ui CLI contract](#the-mill_ui-compile-contract) · [Fixed-Z plotting](#fixed-z-plotting) |
 | First plot handoff and evidence | [First plot integration contract](contracts/first-plot.md) |
 | Job approval, command admission, and submission | [Pipeline](#the-pipeline-front-to-back) and [SentinelSender boundary](#how-live-sits-against-sentinelsender) |
@@ -90,14 +90,14 @@ The operator explicitly approves the compiled blueprint before Live can submit i
 
 | # | Component | What it is | Status |
 | --- | --- | --- | --- |
-| — | Project skeleton | `pyproject.toml` (penumbra-shaped), package layout, Ruff, strict mypy, pytest | [Open](https://github.com/qprime/sentinel-live/issues/5) |
+| — | Project skeleton | `pyproject.toml`, package layout, Ruff, strict mypy, pytest | [#5](https://github.com/qprime/sentinel-live/issues/5) |
 | 1 | Interpret | The conversational agent supplies PML or selects a machine command | Provided by the agent host |
-| 2 | Feasibility check | Early coherence, setup, and safety check at speak-time | Blocked on shop state |
-| 4 | Compile glue | Allocate the job directory, write the agent's PML into it, invoke mill_ui, detect success, return a typed result | [Open](https://github.com/qprime/sentinel-live/issues/2) |
-| — | Approve | Operator reviews the blueprint SVG and approves the part job before send | Specify enforcement with [6] |
-| — | Command list | The data file and loader (frozen dataclasses, construction-time validation, golden test) | Structure outlined, implementation pending |
+| 2 | Feasibility check | Check requested XY bounds against a saved shop setup | [#11](https://github.com/qprime/sentinel-live/issues/11) |
+| 4 | Compile glue | Allocate a revision workspace, invoke mill_ui, and return its artifacts or diagnostics | [#2](https://github.com/qprime/sentinel-live/issues/2) |
+| — | Approve | Record approval of the exact reviewed artifacts, output mode, and target machine | Offline verification available. Send enforcement follows in [#7](https://github.com/qprime/sentinel-live/issues/7). |
+| — | Command list | Shared data file and validation for the first direct command | Offline eligibility checks available. Dispatch follows in [#9](https://github.com/qprime/sentinel-live/issues/9). |
 | 6 | Send glue | Enforce part approval and command state requirements, then invoke SentinelSender | Pending |
-| 7 | Verify | Compare what ran against what was planned and print one result line | Follows [6] |
+| 7 | Verify | Compare saved results against operation identity and terminal evidence | [#6](https://github.com/qprime/sentinel-live/issues/6) |
 
 ## What [7] compares
 
@@ -126,6 +126,18 @@ The agent reads the command list at interpretation so the conversation avoids
 proposing something the machine can't do from its current state, and that read
 is advisory. [6] reads the same list again after the boundary and refuses the
 command if the allowed-from states do not hold. Both read the loaded list.
+
+## Shop setup and early feasibility
+
+`ShopSetup` is a typed snapshot shared by the operator workflow and the early feasibility check. `read_setup` and `write_setup` load and atomically replace a session's local JSON file. Each fact has a `value`, a `source` of `operator`, `controller`, or `configuration`, and a `stale` flag. A missing or null fact is unknown. Use an empty list for a confirmed setup with zero fixtures.
+
+- `machine` holds `machine_id` and machine-frame `bounds`.
+- `stock` is the available XY `bounds` in work coordinates.
+- `tool` holds `tool_id` and a `mode` of `mill` or `plot`.
+- `work_zero` is the work origin expressed as `x_mm` and `y_mm` in machine coordinates.
+- `fixtures` is a list of occupied XY bounds in work coordinates.
+
+Each bounds record has `x_min_mm`, `y_min_mm`, `x_max_mm`, and `y_max_mm`. Update the record when the operator confirms a new setup or invalidates an observation. The first checker tests requested XY extent against stock, travel, and fixture bounds, and checks loaded-tool compatibility. An unspecified tool can use the confirmed compatible tool as an explicit assumption. The check provides an early answer for an XY request. Compilation and operator approval still apply before a program is submitted.
 
 ## The mill_ui compile contract
 
