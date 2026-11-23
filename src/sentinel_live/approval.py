@@ -18,6 +18,7 @@ class ReviewedPart:
     program_sha256: str
     blueprint_sha256: str
     machine_profile: str | None = None
+    machine_profile_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,8 @@ def prepare_review(result: CompileResult, machine_id: str) -> ReviewedPart:
         raise ValueError("Review requires one program and one blueprint")
     if not machine_id:
         raise ValueError("Review requires a target machine")
+    if result.machine_id is not None and result.machine_id != machine_id:
+        raise ValueError("Review target must match the machine selected for compilation")
     if result.mode is PartMode.PLOT and not result.machine_profile:
         raise ValueError("Plot review requires the profile used for compilation")
     program, blueprint = result.programs[0], result.blueprints[0]
@@ -51,6 +54,7 @@ def prepare_review(result: CompileResult, machine_id: str) -> ReviewedPart:
         _digest(program),
         _digest(blueprint),
         result.machine_profile,
+        result.machine_profile_sha256,
     )
 
 

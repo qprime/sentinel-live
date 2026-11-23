@@ -4,10 +4,14 @@ import subprocess
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from math import isfinite
+from os import environ
 from pathlib import Path
 from tempfile import mkdtemp
 
+from sentinel_live.machine_registry import MachineSelection, load_planning_profile
 from sentinel_live.modes import PartMode
+
+_MACHINES_DIR_VARIABLE = "MILL_UI_MACHINES_DIR"
 
 
 class CompileOutcome(StrEnum):
@@ -22,10 +26,13 @@ class CompileConfig:
     python: Path
     jobs_root: Path
     machine_profile: str | None = None
+    machine_selection: MachineSelection | None = None
 
     def __post_init__(self) -> None:
         if self.machine_profile is not None and not self.machine_profile.strip():
             raise ValueError("Machine profile must be a nonempty name")
+        if self.machine_profile is not None and self.machine_selection is not None:
+            raise ValueError("Choose either a registry machine or a mill_ui machine profile")
 
 
 @dataclass(frozen=True)
@@ -52,6 +59,8 @@ class CompileResult:
     diagnostic: str = ""
     mode: PartMode = PartMode.MILL
     machine_profile: str | None = None
+    machine_id: str | None = None
+    machine_profile_sha256: str | None = None
 
 
 def compile_pml(
@@ -59,9 +68,13 @@ def compile_pml(
 ) -> CompileResult:
     mode = PartMode.MILL if plot is None else PartMode.PLOT
     machine_profile = config.machine_profile
-    if plot is not None and machine_profile is None:
+    selection = config.machine_selection
+    machine_id = selection.machine_id if selection is not None else None
+    if plot is not None and machine_profile is None and selection is None:
         return CompileResult(
-            CompileOutcome.ERROR, diagnostic="Fixed-Z plotting requires --machine", mode=mode
+            CompileOutcome.ERROR,
+            diagnostic="Fixed-Z plotting requires --machine or a registry machine",
+            mode=mode,
         )
     input_path = source.absolute()
     if not input_path.is_file():
@@ -70,10 +83,22 @@ def compile_pml(
             diagnostic=f"Input file not found: {input_path}",
             mode=mode,
             machine_profile=machine_profile,
+            machine_id=machine_id,
         )
 
     output_dir: Path | None = None
+    profile_sha256: str | None = None
+    compiler_env: dict[str, str] | None = None
     try:
+        if selection is not None:
+            profile = load_planning_profile(selection)
+            machine_profile = profile.name
+            override = environ.get(_MACHINES_DIR_VARIABLE)
+            configured_dir = Path(override).expanduser() if override else Path("machines")
+            machines_dir = (config.mill_ui_root / configured_dir).resolve()
+            profile.verify(machines_dir)
+            profile_sha256 = profile.sha256
+            compiler_env = {**environ, _MACHINES_DIR_VARIABLE: str(machines_dir)}
         jobs_root = config.jobs_root.resolve()
         jobs_root.mkdir(parents=True, exist_ok=True)
         output_dir = Path(mkdtemp(prefix="compile-", dir=jobs_root)) / "output"
@@ -98,21 +123,27 @@ def compile_pml(
                 *compiler_args,
             ],
             cwd=config.mill_ui_root,
+            env=compiler_env,
             capture_output=True,
             check=False,
             encoding="utf-8",
             errors="replace",
         )
         return replace(
-            _classify_compile(output_dir, process, mode), machine_profile=machine_profile
+            _classify_compile(output_dir, process, mode),
+            machine_profile=machine_profile,
+            machine_id=machine_id,
+            machine_profile_sha256=profile_sha256,
         )
-    except OSError as error:
+    except (OSError, ValueError) as error:
         return CompileResult(
             CompileOutcome.ERROR,
             output_dir,
             diagnostic=str(error),
             mode=mode,
             machine_profile=machine_profile,
+            machine_id=machine_id,
+            machine_profile_sha256=profile_sha256,
         )
 
 

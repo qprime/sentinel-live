@@ -8,6 +8,7 @@ from pathlib import Path
 from sentinel_live.commands import load_commands
 from sentinel_live.compile import CompileConfig, CompileOutcome, PlotOptions, compile_pml
 from sentinel_live.feasibility import FeasibilityOutcome, PartRequest, check_part
+from sentinel_live.machine_registry import MachineSelection
 from sentinel_live.modes import PartMode
 from sentinel_live.shop import Bounds, read_setup
 from sentinel_live.verify import (
@@ -25,8 +26,15 @@ logger = logging.getLogger(__name__)
 def _compile(args: argparse.Namespace) -> int:
     if (args.plot_stroke_width is not None or args.plot_svg_stroke is not None) and not args.plot:
         raise ValueError("Plot stroke options require --plot")
+    if (args.machine_registry is None) != (args.machine_id is None):
+        raise ValueError("--machine-registry and --machine-id are required together")
     plot = PlotOptions(args.plot_stroke_width, args.plot_svg_stroke) if args.plot else None
-    config = CompileConfig(args.mill_ui, args.python, args.jobs, machine_profile=args.machine)
+    selection = (
+        MachineSelection(args.machine_registry, args.machine_id)
+        if args.machine_registry is not None
+        else None
+    )
+    config = CompileConfig(args.mill_ui, args.python, args.jobs, args.machine, selection)
     result = compile_pml(args.input, config, plot=plot)
     if result.stderr.strip():
         logger.warning("%s", result.stderr.rstrip())
@@ -38,7 +46,9 @@ def _compile(args: argparse.Namespace) -> int:
                 "step": "compile",
                 "outcome": result.outcome,
                 "mode": result.mode,
+                "machine_id": result.machine_id,
                 "machine_profile": result.machine_profile,
+                "machine_profile_sha256": result.machine_profile_sha256,
                 "output_dir": str(result.output_dir) if result.output_dir is not None else None,
                 "programs": [str(path) for path in result.programs],
                 "blueprints": [str(path) for path in result.blueprints],
@@ -100,9 +110,10 @@ def _parser() -> argparse.ArgumentParser:
     compile_parser.add_argument("--mill-ui", type=Path, required=True)
     compile_parser.add_argument("--python", type=Path, required=True)
     compile_parser.add_argument("--jobs", type=Path, required=True)
-    compile_parser.add_argument(
-        "--machine", help="Target mill_ui machine profile (required for plots)"
-    )
+    target = compile_parser.add_mutually_exclusive_group()
+    target.add_argument("--machine", help="Target mill_ui machine profile")
+    target.add_argument("--machine-id", help="Physical machine ID in the local registry")
+    compile_parser.add_argument("--machine-registry", type=Path, help="Path to shop machines.toml")
     compile_parser.add_argument("--plot", action="store_true")
     compile_parser.add_argument("--plot-stroke-width", type=float)
     compile_parser.add_argument("--plot-svg-stroke")

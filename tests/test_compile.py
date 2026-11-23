@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sys
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from sentinel_live.approval import approval_matches, confirm_review, prepare_review
 from sentinel_live.cli import main
 from sentinel_live.compile import CompileConfig, CompileOutcome, PlotOptions, compile_pml
+from sentinel_live.machine_registry import MachineSelection
 from sentinel_live.modes import PartMode
 
 COMPILER = """
@@ -223,3 +225,61 @@ def test_compile_cli_passes_explicit_plot_machine(
     assert result["outcome"] == "ready"
     assert result["mode"] == "plot"
     assert result["machine_profile"] == "genmitsu_4040_pro"
+
+
+def test_registry_plot_checks_profile_and_binds_review_to_physical_machine(
+    workspace: tuple[Path, CompileConfig],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source, config = workspace
+    source.write_text("genmitsu-plot")
+    monkeypatch.setenv("MILL_UI_MACHINES_DIR", "shop-models")
+    models = config.mill_ui_root / "shop-models" / "cnc"
+    models.mkdir(parents=True)
+    profile = models / "genmitsu_4040_pro.yml"
+    profile_bytes = b"name: test machine\n"
+    profile.write_bytes(profile_bytes)
+    digest = sha256(profile_bytes).hexdigest()
+    registry = source.parent / "machines.toml"
+    registry.write_text(
+        f'schema_version = 1\n[models.genmitsu_4040_pro]\nprofile_sha256 = "{digest}"\n'
+        '[machines.lab-genmitsu]\nmodel = "genmitsu_4040_pro"\n'
+    )
+    args = [
+        "compile",
+        str(source),
+        "--mill-ui",
+        str(config.mill_ui_root),
+        "--python",
+        str(config.python),
+        "--jobs",
+        str(config.jobs_root),
+        "--plot",
+        "--machine-registry",
+        str(registry),
+        "--machine-id",
+    ]
+
+    assert main([*args, "unknown"]) == 1
+    assert json.loads(capsys.readouterr().out)["outcome"] == "error"
+    assert not config.jobs_root.exists()
+    assert main([*args, "lab-genmitsu"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["outcome"] == "ready"
+    assert result["machine_id"] == "lab-genmitsu"
+    assert result["machine_profile_sha256"] == digest
+    config = replace(config, machine_selection=MachineSelection(registry, "lab-genmitsu"))
+    compiled = compile_pml(source, config, plot=PlotOptions())
+    approval = confirm_review(prepare_review(compiled, "lab-genmitsu"), approved=True)
+    assert approval_matches(approval, compiled, "lab-genmitsu")
+    assert not approval_matches(approval, compiled, "another-genmitsu")
+    assert not approval_matches(
+        approval, replace(compiled, machine_profile_sha256="changed"), "lab-genmitsu"
+    )
+
+    profile.write_bytes(b"name: changed machine\n")
+    rejected = compile_pml(source, config, plot=PlotOptions())
+    assert rejected.outcome is CompileOutcome.ERROR
+    assert "differs from the registry" in rejected.diagnostic
+    assert rejected.output_dir is None

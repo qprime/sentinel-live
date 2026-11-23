@@ -14,12 +14,18 @@ Live takes an explicit mill_ui checkout, compiler interpreter, and jobs director
 
 Each new compile gets a new revision, including retries from the same PML. A first plot has one continuous contour, one program, and a matching SVG. Pass `--plot` and the optional `--plot-stroke-width` to mill_ui, then require a matching `.plot.nc` and `.plot.svg` pair. Use the [fixed-Z guarantees](../design.md#fixed-z-plotting) and return an error if the requested mode is unavailable. [mill_ui #254](https://github.com/qprime/mill_ui/issues/254)
 
-Live requires `--machine <profile>` for fixed-Z output and forwards the profile name to mill_ui for travel validation. Names come from the mill_ui checkout's machine configuration, such as `genmitsu_4040_pro`. The compile result records the explicit `machine_profile`. Confirm the physical target at review and verify the preview's G54 start on the installed machine before sending.
+### Machine selection
+
+Live requires a machine profile for fixed-Z output and forwards its name to mill_ui for travel validation. Use `--machine-registry /path/to/machines.toml --machine-id <id>` for an installed machine. Use `--machine <profile>` to supply a mill_ui model name directly for offline planning.
+
+The local TOML registry declares integer `schema_version = 1`. An entry under `[machines.<id>]` selects a `model` whose key in `[models.<profile>]` matches the mill_ui YAML basename. The model's `profile_sha256` pins those YAML bytes. Live checks the profile in the configured `MILL_UI_MACHINES_DIR` or the mill_ui checkout's `machines` directory before issuing the compile. The compile result contains `machine_profile`, with `machine_id` and `machine_profile_sha256` for a registry compile.
+
+Confirm the physical target at review and verify the preview's G54 start on the installed machine before sending. Commissioned bounds and the current work origin remain separate from the model's planning envelope.
 
 ## Approval and submission
 
 1. Show the operator the SVG for the exact compile revision together with the target machine and the mode. Ask for explicit approval of that revision. Declining, recompiling, changing the mode or target, or changing the SVG or program invalidates the approval.
-2. Bind the approval to the revision ID, physical target, compiled machine profile, mode, and SHA-256 digests of the preview and single `.nc` file. Reject a multi-file job at the first send entry point. Check the approved files again before submission and stage the approved bytes in a job-specific private location.
+2. Bind the approval to the revision ID, physical target, compiled machine profile and its registry digest when available, mode, and SHA-256 digests of the preview and single `.nc` file. A registry compile can only be approved for its recorded machine ID. Reject a multi-file job at the first send entry point. Check the approved files again before submission and stage the approved bytes in a job-specific private location.
 3. Use the real `sentinel-sender` CLI directly in local simulation. For the hardware milestone, the proposed split is to compile and review on the workstation, transfer the approved program to a job-specific path on the Pi, and invoke the Pi CLI over SSH under the Sender service account. Verify the program digest on the Pi before `run`. Sender stages and hashes the file it opens. Check the installed service, account, and available staging location when setting up the bench.
 4. Use `sentinel-sender status --json` for readiness and service identity. Require a ready connection and a fresh `Idle` observation for part submission. Sender independently checks readiness before sending. Use one recorded request ID for one operator-authorized submission and bind it to the observed service ID. Invoke `sentinel-sender run FILE --json` and retain the service, operation, and run IDs when available.
 5. Preserve uncertainty if the CLI times out or loses the connection after submission can have happened. Reconcile with `operation ID` when known, or with Sender status, events, and the run journal. Any further motion requires a new operator decision.

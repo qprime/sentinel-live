@@ -171,7 +171,7 @@ For a generated blueprint SVG, Live forwards the selected path ID to mill_ui. mi
 
 The operator sets the tip height and positions the tip at the contour start before running. The plot program commands zero Z moves, spindle starts, homing, or parking moves. A request that mill_ui cannot compile in plot mode returns an error before approval. Live uses the same approval, submission, and verification steps as for other part requests.
 
-Live requires the target machine profile at plot compile time so mill_ui validates the contour against its XY envelope. The [first plot contract](contracts/first-plot.md#compile-and-artifact-handoff) records how the profile travels from compilation into approval.
+Live requires the target machine profile at plot compile time so mill_ui validates the contour against its XY envelope. A local shop registry resolves a physical machine ID into a pinned mill_ui profile. The [machine selection contract](contracts/first-plot.md#machine-selection) records how the profile travels from compilation into approval.
 
 [Upstream mill_ui plot output](https://github.com/qprime/mill_ui/issues/254) owns the CLI and G-code contract. The [Live integration contract](https://github.com/qprime/sentinel-live/issues/4) records the supported invocation once available, and the [first plot ticket](https://github.com/qprime/sentinel-live/issues/8) owns the end-to-end check.
 

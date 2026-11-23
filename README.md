@@ -32,6 +32,8 @@ sentinel-live compile part.pml.yml --mill-ui ~/Code/mill_ui \
 
 Add `--plot --machine genmitsu_4040_pro` for fixed-Z output on the Genmitsu. Use `--machine altmill_4x4` for the AltMill. Live requires an explicit mill_ui profile for plots and includes the selected `machine_profile` in its JSON result. `--plot-stroke-width 0.5` sets a 0.5 mm preview stroke.
 
+For a shop machine, use its installed ID from a local copy of the [TenneCNC machine registry](https://github.com/qprime/tennecnc-machines). Add `--plot --machine-registry /path/to/machines.toml --machine-id genmitsu-4040` to the compile command. Live resolves the model and checks the mill_ui profile's SHA-256 before compiling. The result includes `machine_id` and `machine_profile_sha256` for review. See the [machine selection contract](docs/contracts/first-plot.md#machine-selection).
+
 To plot one path from a generated mill_ui blueprint, use the SVG as the input and pass `--plot --machine <profile> --plot-svg-stroke <path-id>`. The preview shows the selected outline at its physical scale.
 
 Use `sentinel-live verify --help` for saved Sender JSON replies and `sentinel-live check-command --help` for checks against a saved status reply. `check-part` accepts a [saved shop snapshot](docs/design.md#shop-setup-and-early-feasibility) and XY bounds in work coordinates. These commands operate on local files.
