@@ -19,6 +19,7 @@ Shop state persists across the session and records the machine, stock, tool, wor
 | --- | --- |
 | Request interpretation, feasibility, and shop state | [Pipeline](#the-pipeline-front-to-back) and [ownership](#ownership) |
 | PML, compile results, and artifacts | [mill_ui CLI contract](#the-mill_ui-compile-contract) · [Fixed-Z plotting](#fixed-z-plotting) |
+| First plot handoff and evidence | [First plot integration contract](contracts/first-plot.md) |
 | Job approval, command admission, and submission | [Pipeline](#the-pipeline-front-to-back) and [SentinelSender boundary](#how-live-sits-against-sentinelsender) |
 | Controller results and job verification | [Verification](#what-7-compares) |
 | Required guarantees and development workflow | [Invariants](invariants/README.md) and [repository instructions](../AGENTS.md) |
@@ -104,12 +105,11 @@ A **machine command** is verified against the command list's expected-state
 field: the controller reports its state, and [7] checks it against the state the
 list says that command should leave the machine in.
 
-A **part** is verified against the `.nc` file that was sent. The first form
-compares lines sent to the line count of that file, and requires no alarm and a
-final state of `Idle`.
-
-`metrics.json` reports the same line count one artifact further away, so [7]
-reads the file that was streamed rather than a summary of it.
+A **part** is verified against the terminal result for the approved and staged
+`.nc` file. Sender counts sendable lines from that file. Live compares terminal
+progress with that count and checks for a fresh `Idle` result with no alarm.
+See the [first plot verification contract](contracts/first-plot.md#result-verification)
+for the fields and failure cases.
 
 The later form compares a controller motion trace against the planned path and requires trace export from grblsim.
 
@@ -161,9 +161,7 @@ The operator sets the tip height and positions the tip at the contour start befo
 
 ## Open decisions
 
-**Jobs-workspace layout (needed for [4]).** Where written PML and compiled output live on disk — directory structure, naming, whether one job is one directory. Decide when speccing the compile glue.
-
-**Locating mill_ui (needed for [4]).** The compile subprocess needs mill_ui's repo root as cwd and an interpreter carrying its dependencies. Whether that is a path constant, an environment variable, or a real install is open; the environment is guaranteed to have mill_ui present and runnable either way.
+The [first plot integration contract](contracts/first-plot.md) proposes explicit compiler and workspace configuration, per-compile output, and a Pi-side Sender handoff. Issue [#4](https://github.com/qprime/sentinel-live/issues/4) tracks review of those choices.
 
 **Multi-`.nc`-per-part → how a job reaches the sender.** mill_ui emits `.nc` files per pass and `sentinel-sender run` takes one file. Options include combining passes into one stream or submitting them in sequence with tool changes. The first fixed-Z plot uses one contour and one file.
 
