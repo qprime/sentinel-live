@@ -38,6 +38,7 @@ def _compile(args: argparse.Namespace) -> int:
                 "step": "compile",
                 "outcome": result.outcome,
                 "mode": result.mode,
+                "machine_profile": result.machine_profile,
                 "output_dir": str(result.output_dir) if result.output_dir is not None else None,
                 "programs": [str(path) for path in result.programs],
                 "blueprints": [str(path) for path in result.blueprints],
@@ -99,7 +100,9 @@ def _parser() -> argparse.ArgumentParser:
     compile_parser.add_argument("--mill-ui", type=Path, required=True)
     compile_parser.add_argument("--python", type=Path, required=True)
     compile_parser.add_argument("--jobs", type=Path, required=True)
-    compile_parser.add_argument("--machine", help="Target mill_ui machine profile")
+    compile_parser.add_argument(
+        "--machine", help="Target mill_ui machine profile (required for plots)"
+    )
     compile_parser.add_argument("--plot", action="store_true")
     compile_parser.add_argument("--plot-stroke-width", type=float)
     compile_parser.add_argument("--plot-svg-stroke")

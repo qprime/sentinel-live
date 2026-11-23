@@ -30,9 +30,9 @@ sentinel-live compile part.pml.yml --mill-ui ~/Code/mill_ui \
   --python ~/Code/mill_ui/.venv/bin/python --jobs ./jobs
 ```
 
-Add `--plot` for fixed-Z output from mill_ui and `--plot-stroke-width 0.5` for a 0.5 mm preview stroke. Live checks for one matching `.plot.nc` and `.plot.svg` pair.
+Add `--plot --machine genmitsu_4040_pro` for fixed-Z output on the Genmitsu. Use `--machine altmill_4x4` for the AltMill. Live requires an explicit mill_ui profile for plots and includes the selected `machine_profile` in its JSON result. `--plot-stroke-width 0.5` sets a 0.5 mm preview stroke.
 
-To plot one path from a generated mill_ui blueprint, use the SVG as the input and pass `--plot --plot-svg-stroke <path-id>`. The preview shows the selected outline at its physical scale.
+To plot one path from a generated mill_ui blueprint, use the SVG as the input and pass `--plot --machine <profile> --plot-svg-stroke <path-id>`. The preview shows the selected outline at its physical scale.
 
 Use `sentinel-live verify --help` for saved Sender JSON replies and `sentinel-live check-command --help` for checks against a saved status reply. `check-part` accepts a [saved shop snapshot](docs/design.md#shop-setup-and-early-feasibility) and XY bounds in work coordinates. These commands operate on local files.
 

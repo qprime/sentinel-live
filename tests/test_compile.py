@@ -131,15 +131,44 @@ def test_plot_uses_explicit_compiler_mode_and_matching_outputs(
     workspace: tuple[Path, CompileConfig],
 ) -> None:
     source, config = workspace
+    config = replace(config, machine_profile="genmitsu_4040_pro")
     source.write_text("plot-compiler")
     ready = compile_pml(source, config, plot=PlotOptions(0.5, "chosen-outline"))
     assert ready.outcome is CompileOutcome.READY
     assert ready.mode is PartMode.PLOT
+    assert ready.machine_profile == "genmitsu_4040_pro"
     assert ready.blueprints[0].read_text() == "<svg stroke-width='0.5' id='chosen-outline'/>"
     source.write_text("valid")
     wrong_mode = compile_pml(source, config, plot=PlotOptions())
     assert wrong_mode.outcome is CompileOutcome.ERROR
     assert not wrong_mode.programs and not wrong_mode.blueprints
+
+
+def test_plot_requires_an_explicit_profile_before_compiling(
+    workspace: tuple[Path, CompileConfig],
+) -> None:
+    source, config = workspace
+    source.write_text("plot-compiler")
+    result = compile_pml(source, config, plot=PlotOptions())
+    assert result.outcome is CompileOutcome.ERROR
+    assert "requires --machine" in result.diagnostic
+    assert not config.jobs_root.exists()
+    with pytest.raises(ValueError, match="nonempty"):
+        replace(config, machine_profile=" ")
+
+
+def test_plot_approval_binds_the_compiled_profile(workspace: tuple[Path, CompileConfig]) -> None:
+    source, config = workspace
+    config = replace(config, machine_profile="genmitsu_4040_pro")
+    source.write_text("plot-compiler")
+    result = compile_pml(source, config, plot=PlotOptions())
+    review = prepare_review(result, "shop-genmitsu")
+    approval = confirm_review(review, approved=True)
+    assert review.machine_profile == "genmitsu_4040_pro"
+    assert approval_matches(approval, result, "shop-genmitsu")
+    other_profile = replace(result, machine_profile="altmill_4x4")
+    assert not approval_matches(approval, other_profile, "shop-genmitsu")
+    assert not approval_matches(approval, replace(result, machine_profile=None), "shop-genmitsu")
 
 
 def test_compile_cli_emits_one_result_line(
@@ -193,3 +222,4 @@ def test_compile_cli_passes_explicit_plot_machine(
     result = json.loads(capsys.readouterr().out)
     assert result["outcome"] == "ready"
     assert result["mode"] == "plot"
+    assert result["machine_profile"] == "genmitsu_4040_pro"

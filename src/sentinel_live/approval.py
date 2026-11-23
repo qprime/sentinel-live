@@ -17,6 +17,7 @@ class ReviewedPart:
     mode: PartMode
     program_sha256: str
     blueprint_sha256: str
+    machine_profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,8 @@ def prepare_review(result: CompileResult, machine_id: str) -> ReviewedPart:
         raise ValueError("Review requires one program and one blueprint")
     if not machine_id:
         raise ValueError("Review requires a target machine")
+    if result.mode is PartMode.PLOT and not result.machine_profile:
+        raise ValueError("Plot review requires the profile used for compilation")
     program, blueprint = result.programs[0], result.blueprints[0]
     if program.parent != result.output_dir or blueprint.parent != result.output_dir:
         raise ValueError("Review artifacts must belong to the compile revision")
@@ -47,6 +50,7 @@ def prepare_review(result: CompileResult, machine_id: str) -> ReviewedPart:
         result.mode,
         _digest(program),
         _digest(blueprint),
+        result.machine_profile,
     )
 
 

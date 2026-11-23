@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from math import isfinite
 from pathlib import Path
@@ -22,6 +22,10 @@ class CompileConfig:
     python: Path
     jobs_root: Path
     machine_profile: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.machine_profile is not None and not self.machine_profile.strip():
+            raise ValueError("Machine profile must be a nonempty name")
 
 
 @dataclass(frozen=True)
@@ -47,16 +51,25 @@ class CompileResult:
     stderr: str = ""
     diagnostic: str = ""
     mode: PartMode = PartMode.MILL
+    machine_profile: str | None = None
 
 
 def compile_pml(
     source: Path, config: CompileConfig, *, plot: PlotOptions | None = None
 ) -> CompileResult:
     mode = PartMode.MILL if plot is None else PartMode.PLOT
+    machine_profile = config.machine_profile
+    if plot is not None and machine_profile is None:
+        return CompileResult(
+            CompileOutcome.ERROR, diagnostic="Fixed-Z plotting requires --machine", mode=mode
+        )
     input_path = source.absolute()
     if not input_path.is_file():
         return CompileResult(
-            CompileOutcome.ERROR, diagnostic=f"Input file not found: {input_path}", mode=mode
+            CompileOutcome.ERROR,
+            diagnostic=f"Input file not found: {input_path}",
+            mode=mode,
+            machine_profile=machine_profile,
         )
 
     output_dir: Path | None = None
@@ -65,8 +78,8 @@ def compile_pml(
         jobs_root.mkdir(parents=True, exist_ok=True)
         output_dir = Path(mkdtemp(prefix="compile-", dir=jobs_root)) / "output"
         compiler_args: list[str] = []
-        if config.machine_profile is not None:
-            compiler_args.extend(("--machine", config.machine_profile))
+        if machine_profile is not None:
+            compiler_args.extend(("--machine", machine_profile))
         if plot is not None:
             compiler_args.append("--plot")
             if plot.stroke_width_mm is not None:
@@ -90,9 +103,17 @@ def compile_pml(
             encoding="utf-8",
             errors="replace",
         )
-        return _classify_compile(output_dir, process, mode)
+        return replace(
+            _classify_compile(output_dir, process, mode), machine_profile=machine_profile
+        )
     except OSError as error:
-        return CompileResult(CompileOutcome.ERROR, output_dir, diagnostic=str(error), mode=mode)
+        return CompileResult(
+            CompileOutcome.ERROR,
+            output_dir,
+            diagnostic=str(error),
+            mode=mode,
+            machine_profile=machine_profile,
+        )
 
 
 def _classify_compile(
