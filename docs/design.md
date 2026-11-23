@@ -167,6 +167,8 @@ Run with cwd at the mill_ui repo root — it is `python -m`, so the package must
 
 Live passes an explicit plot-output choice to mill_ui when compiling the existing PML. The first version accepts one continuous contour and emits one XY program and a matching SVG preview. The tip follows the design curve on centerline at the design's XY dimensions. An optional stroke width, defaulting to 1.0 mm, controls the preview stroke centered on the curve. The motion path stays identical across stroke widths.
 
+For a generated blueprint SVG, Live forwards the selected path ID to mill_ui. mill_ui accepts one closed outline at the blueprint's physical scale and uses the lower-left of its bounds as the plot origin. The resulting program and preview follow the same approval workflow. [Blueprint plotting issue](https://github.com/qprime/mill_ui/issues/255)
+
 The operator sets the tip height and positions the tip at the contour start before running. The plot program commands zero Z moves, spindle starts, homing, or parking moves. A request that mill_ui cannot compile in plot mode returns an error before approval. Live uses the same approval, submission, and verification steps as for other part requests.
 
 [Upstream mill_ui plot output](https://github.com/qprime/mill_ui/issues/254) owns the CLI and G-code contract. The [Live integration contract](https://github.com/qprime/sentinel-live/issues/4) records the supported invocation once available, and the [first plot ticket](https://github.com/qprime/sentinel-live/issues/8) owns the end-to-end check.

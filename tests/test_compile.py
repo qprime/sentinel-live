@@ -22,6 +22,7 @@ parser.add_argument("--input", type=Path, required=True)
 parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--plot", action="store_true")
 parser.add_argument("--plot-stroke-width", type=float)
+parser.add_argument("--plot-svg-stroke")
 args = parser.parse_args()
 case = args.input.read_text()
 args.out.mkdir()
@@ -34,7 +35,9 @@ if case == "crash":
     sys.exit(1)
 if args.plot and case == "plot-compiler":
     (args.out / "part.plot.nc").write_text("G1 X2")
-    (args.out / "part.plot.svg").write_text(f"<svg stroke-width='{args.plot_stroke_width}'/>")
+    (args.out / "part.plot.svg").write_text(
+        f"<svg stroke-width='{args.plot_stroke_width}' id='{args.plot_svg_stroke}'/>"
+    )
     sys.exit(0)
 if case != "no-program":
     (args.out / "program.nc").write_text("" if case == "empty" else "G1 X2")
@@ -126,10 +129,10 @@ def test_plot_uses_explicit_compiler_mode_and_matching_outputs(
 ) -> None:
     source, config = workspace
     source.write_text("plot-compiler")
-    ready = compile_pml(source, config, plot=PlotOptions(0.5))
+    ready = compile_pml(source, config, plot=PlotOptions(0.5, "chosen-outline"))
     assert ready.outcome is CompileOutcome.READY
     assert ready.mode is PartMode.PLOT
-    assert ready.blueprints[0].read_text() == "<svg stroke-width='0.5'/>"
+    assert ready.blueprints[0].read_text() == "<svg stroke-width='0.5' id='chosen-outline'/>"
     source.write_text("valid")
     wrong_mode = compile_pml(source, config, plot=PlotOptions())
     assert wrong_mode.outcome is CompileOutcome.ERROR

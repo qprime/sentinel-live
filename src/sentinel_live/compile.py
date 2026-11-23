@@ -26,11 +26,14 @@ class CompileConfig:
 @dataclass(frozen=True)
 class PlotOptions:
     stroke_width_mm: float | None = None
+    svg_stroke_id: str | None = None
 
     def __post_init__(self) -> None:
         width = self.stroke_width_mm
         if width is not None and (not isfinite(width) or width <= 0):
             raise ValueError("Plot stroke width must be finite and positive")
+        if self.svg_stroke_id is not None and not self.svg_stroke_id.strip():
+            raise ValueError("Blueprint stroke ID must be nonempty")
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,8 @@ def compile_pml(
             plot_args.append("--plot")
             if plot.stroke_width_mm is not None:
                 plot_args.extend(("--plot-stroke-width", str(plot.stroke_width_mm)))
+            if plot.svg_stroke_id is not None:
+                plot_args.extend(("--plot-svg-stroke", plot.svg_stroke_id))
         process = subprocess.run(
             [
                 str(config.python.absolute()),

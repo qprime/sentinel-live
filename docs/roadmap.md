@@ -52,4 +52,4 @@ changing. Its recipe set already covers nesting, finger joints, dogbones,
 tenons, heightfields, surface facing, engraved text, and multi-sheet
 assemblies.
 
-Once the single contour works, try additional PML shapes and then one full-scale box panel using its resolved outline and selected joint features. A full assembly plot needs a policy for travel between disconnected contours. Plotting a generated blueprint SVG is a later input option that needs an explicit choice of which strokes to draw, such as outlines, joint features, dimensions, and labels. A later engraving trial can use a spring-loaded engraver at one depth.
+The fixed-Z workflow can compile additional PML shapes and one full-scale box panel. The generated blueprint input can select one closed outline by SVG path ID. Later work includes choosing which annotations to draw and how to travel between disconnected contours in a full assembly plot. An engraving trial can use a spring-loaded engraver at one depth.
