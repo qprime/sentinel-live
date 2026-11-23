@@ -1,4 +1,4 @@
-# sentinel-live — roadmap
+# Sentinel Live roadmap
 
 ## The first demonstration
 
@@ -9,8 +9,7 @@ the command list and the controller moves within seconds. The compass rose
 becomes PML, compiles through mill_ui, and runs once you have approved the
 blueprint.
 
-The part is [79_radial_compass_rose](../../../mill_ui/docs/recipes/79_radial_compass_rose/example.pml.yml):
-21 lines of PML, one tool at 1.00mm, 0.3mm deep, one `.nc` file.
+The [original compass rose recipe](https://github.com/qprime/mill_ui/blob/5689616557e2798b3b284be5660297face962d0c/docs/recipes/79_radial_compass_rose/example.pml.yml) specifies a 250 mm drawing. The original compile used one 1 mm tool at 0.3 mm depth and produced one `.nc` file.
 
 Tooling is a pen, later a spring-loaded engraver with a single fixed depth. That
 keeps the part to one tool, so the multi-`.nc` decision does not arise, and it
@@ -20,10 +19,7 @@ rather than a broken cutter.
 **Components required:** project skeleton, [4] compile glue, the command list,
 [6] send glue, [7] verify in its first form.
 
-**Prerequisite owned elsewhere:** a machine-command execution path in
-sentinel-send. It is the only one between the current state and a part running
-end to end. Homing already works in grblsim, and status reports already carry
-position, so nothing here waits on the simulator.
+The [SentinelSender CLI](https://github.com/qprime/SentinelSender/blob/main/docs/contracts/commands.md) exposes homing, status, and job submission. Live still needs the wrappers and the approval and verification flow described in the [design](design.md). The simulation target needs homing and position reporting.
 
 The run ends in one printed line naming what was homed, how much was sent
 against how much was planned, and whether anything alarmed. Its exact format is
@@ -33,8 +29,7 @@ pinned when [7] is spec'd.
 
 The identical pipeline, pointed at a real controller instead of grblsim. Both
 target machines are already described on both sides of the boundary: mill_ui
-carries `altmill_4x4.yml` and `genmitsu_4040_pro.yml`, and sentinel-send lists
-the AltMill on grblHAL and the Genmitsu 4040-Pro on GRBL 1.1.
+carries `altmill_4x4.yml` and `genmitsu_4040_pro.yml`, and SentinelSender lists the AltMill on grblHAL and the Genmitsu 4040-Pro on GRBL 1.1. The [Sender support status](https://github.com/qprime/SentinelSender/blob/main/README.md#controllers-and-machines) describes the current hardware coverage.
 
 ## Capability tiers
 

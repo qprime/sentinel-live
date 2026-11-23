@@ -1,32 +1,39 @@
-# sentinel-live — top-level design
+# Sentinel Live design
 
 ## What the application does
 
-A person speaks intent. Claude interprets it into one of two things:
+A conversational agent interprets an operator's request as one of two inputs.
 
-- **A part** → Claude writes PML → mill_ui compiles PML to G-code.
-- **A machine command** → Claude looks it up in the command list → sentinel-send runs it.
+- **A part** → the agent writes PML → mill_ui compiles PML to G-code.
+- **A machine command** → the agent selects an entry from the command list → SentinelSender runs it after Live checks its allowed-from state.
 
 Interpretation is the only probabilistic step. Compiling, sending, and checking results are deterministic Python. G-code comes only from the mill_ui compiler.
 
+Keep spoken replies short, ask one or two questions at a time, and prefer yes/no or a short list of choices. Put detail on screen and summarize changes to already confirmed state.
+
+Shop state persists across the session and records the machine, stock, tool, work zero, and fixtures. The early feasibility check evaluates whether a request is coherent, fits the setup, and is safe. Its planned outcomes are feasible, feasible with assumptions, needs a question, and infeasible. The PML handed to mill_ui describes the grounded request.
+
+## Where to start
+
+| Area | Start here |
+| --- | --- |
+| Request interpretation, feasibility, and shop state | [Pipeline](#the-pipeline-front-to-back) and [ownership](#ownership) |
+| PML, compile results, and artifacts | [mill_ui CLI contract](#the-mill_ui-compile-contract) |
+| Job approval, command admission, and submission | [Pipeline](#the-pipeline-front-to-back) and [SentinelSender boundary](#how-live-sits-against-sentinelsender) |
+| Controller results and job verification | [Verification](#what-7-compares) |
+| Required guarantees and development workflow | [Invariants](invariants/README.md) and [repository instructions](../AGENTS.md) |
+
 ## How live sits against mill_ui
 
-PML and G-code are mill_ui's formats. live carries PML from Claude to the compiler; a malformed file surfaces as mill_ui's parse error at compile time.
+PML and G-code are mill_ui's formats. Live passes the agent's PML to the compiler, which reports malformed input. Live treats PML and G-code as the compiler's artifacts.
 
 Compilation is a subprocess over the CLI.
 
 Every system running live has mill_ui present and runnable.
 
-## How live sits against sentinel-send
+## How Live sits against SentinelSender
 
-Sending mechanics are sentinel-send's: streaming a job to the controller,
-holding and resuming it, recovering from a checkpoint, and reporting
-controller state. live hands it a G-code file or a machine command and reads
-what it prints.
-
-Sending is a subprocess over the CLI.
-
-Every system running live has sentinel-send present and runnable.
+SentinelSender owns streaming, hold and resume, checkpoint recovery, and controller state. Live calls the `sentinel-sender` CLI as a subprocess and reads its result. The CLI talks to the Sender service, and the path for `run` must be available on the Pi hosting that service. See the [SentinelSender command contract](https://github.com/qprime/SentinelSender/blob/main/docs/contracts/commands.md).
 
 ## The pipeline, front to back
 
@@ -34,9 +41,8 @@ Every system running live has sentinel-send present and runnable.
 person speaks
      │
      ▼
-[1] interpret   Claude. The one probabilistic step. Reads the command list
-                and shop state; emits PML (part) or selects a machine
-                command. Not a module — this is Claude at runtime.
+[1] interpret   The conversational agent reads the command list and shop
+                state, then emits PML or selects a machine command.
      │
      ├──────── part                       machine command ────────┐
      │                                                            │
@@ -62,9 +68,9 @@ approve         you open the blueprint SVG. Yes sends. No returns │
                 to [1], which writes revised PML and runs again.  │
      │                                                            │
      └────────────────► [6] send ◄────────────────────────────────┘
-                          reads the command list; refuses a command
-                          whose allowed-from states do not hold;
-                          shells out to sentinel-send
+                          uses the command list and checks applicable
+                          allowed-from states before execution
+                          invokes the SentinelSender CLI
                              │
                              ▼
                         [7] verify
@@ -75,25 +81,22 @@ approve         you open the blueprint SVG. Yes sends. No returns │
                         one printed line
 ```
 
-Claude reads the printed line at the bottom to decide what is next.
+The agent reads the printed result line to decide what to do next.
 
-Claude invokes live's send, and that call sits behind an ask-permission
-entry in `.claude/settings.json`, so nothing is sent until you answer the
-prompt. The entry lands with [6]. sentinel-send is handed a job and runs
-it; approval happens before it is called.
+The operator explicitly approves the compiled blueprint before Live can submit its part job to SentinelSender. Declining returns to interpretation. A revised compile requires fresh approval. The mechanism for enforcing approval at Live's send entry point will be specified with [6].
 
 ## Components
 
 | # | Component | What it is | Status |
-|---|-----------|------------|--------|
-| — | Project skeleton | `pyproject.toml` (penumbra-shaped), package layout, ruff/mypy-strict/pytest | Ready |
-| 1 | Interpret | Claude at runtime — not a module to build. Becomes a real component the moment Claude Code stops being the shell | N/A |
-| 2 | Feasibility check | Early coherence/setup/safety check at speak-time | Blocked — needs shop-state |
-| 4 | Compile glue | Allocate the job directory, write Claude's PML into it, shell out to mill_ui, detect real success, return a typed result | Ready — contract pinned, jobs-workspace layout open |
-| — | Approve | You open the blueprint SVG and say yes or no. Not a module — the ask-permission entry on live's send is what enforces it | N/A |
-| — | Command list | The data file + loader (frozen dataclasses, construction-time validation, golden test) | Ready (structure); contents are CNC facts, authored with review |
-| 6 | Send glue | Load the command list, refuse a command whose allowed-from states do not hold, then shell out to sentinel-send | Blocked — sender has no command path |
-| 7 | Verify | Compare what ran against what was planned; print one line | Ready once [6] lands |
+| --- | --- | --- | --- |
+| — | Project skeleton | `pyproject.toml` (penumbra-shaped), package layout, Ruff, strict mypy, pytest | [Open](https://github.com/qprime/sentinel-live/issues/1) |
+| 1 | Interpret | The conversational agent supplies PML or selects a machine command | Provided by the agent host |
+| 2 | Feasibility check | Early coherence, setup, and safety check at speak-time | Blocked on shop state |
+| 4 | Compile glue | Allocate the job directory, write the agent's PML into it, invoke mill_ui, detect success, return a typed result | [Open](https://github.com/qprime/sentinel-live/issues/2) |
+| — | Approve | Operator reviews the blueprint SVG and approves the part job before send | Specify enforcement with [6] |
+| — | Command list | The data file and loader (frozen dataclasses, construction-time validation, golden test) | Structure outlined, implementation pending |
+| 6 | Send glue | Enforce part approval and command state requirements, then invoke SentinelSender | Pending |
+| 7 | Verify | Compare what ran against what was planned and print one result line | Follows [6] |
 
 ## What [7] compares
 
@@ -108,28 +111,25 @@ final state of `Idle`.
 `metrics.json` reports the same line count one artifact further away, so [7]
 reads the file that was streamed rather than a summary of it.
 
-The later form diffs a controller motion trace against the planned path. That
-one is blocked on trace export from grblsim.
+The later form compares a controller motion trace against the planned path and requires trace export from grblsim.
 
-live owns both comparisons because neither sibling holds both inputs. The
-command list is live's data file and the `.nc` is mill_ui's output;
-sentinel-send has neither. [7] reads the plan and reads the result.
+Live owns these comparisons. It reads the command list or the mill_ui `.nc` artifact and correlates that expectation with the result reported by SentinelSender.
 
 ## Ownership
 
-Claude requests semantic operations. Deterministic components own controller
+The agent requests semantic operations. Deterministic components own controller
 state, machine state, command validity, execution state, safety constraints,
 telemetry truth, and verification results: they decide whether an operation is
 valid, perform it, observe the result, and report what happened.
 
-Claude reads the command list at interpretation so the conversation avoids
+The agent reads the command list at interpretation so the conversation avoids
 proposing something the machine can't do from its current state, and that read
 is advisory. [6] reads the same list again after the boundary and refuses the
 command if the allowed-from states do not hold. Both read the loaded list.
 
-## The mill_ui compile contract (pinned)
+## The mill_ui compile contract
 
-Read from `cam/pipeline.py` and `cli/mill.py` on 2026-07-27; confirmed by compiling `docs/recipes/79_radial_compass_rose` on 2026-08-11.
+The initial contract was checked against the compass rose recipe on August 11, 2026. The compile issue predates the current [CLI and exit codes](https://github.com/qprime/mill_ui/blob/main/cli/mill.py#L487-L505). Use the current behavior when implementing the wrapper.
 
 **Invocation** (subprocess over the CLI):
 
@@ -145,17 +145,11 @@ Run with cwd at the mill_ui repo root — it is `python -m`, so the package must
 
 - `{op}-{diameter}mm.nc` — one G-code file **per pass**. A part with multiple operations or tool sizes produces multiple `.nc` files.
 - `{job}.svg` — the blueprint. This is what you approve before anything is sent.
-- `metrics.json` — the plan summary. Nothing in v1 reads it.
+- `metrics.json` — the plan summary, including design errors and warnings.
 
 **Channels:** all human-facing output is stderr. stdout is clean.
 
-**Success is not the exit code.** `cli.mill` exits non-zero only on a PML parse error or an unhandled exception. Validation failures (overlap, depth, bounds, clearance, keepout, machine-fit) are collected into `result.errors`, printed to stderr, and the process **exits 0 with no `.nc` files** — on a constraint error the pipeline returns an empty gcode set, so nothing is written. Three outcomes live must distinguish:
-
-1. Parse/crash — exit 1.
-2. Validation failed — exit 0, errors on stderr, no `.nc` files.
-3. Clean compile — exit 0, `.nc` files written.
-
-The success check is **a non-empty `.nc` file exists**.
+**Accept a compile only when the process reports success and the expected artifacts were written by that invocation.** The current `cli.mill` uses exit code `1` for input, parse, or unexpected errors, `2` for CLI usage errors, and `3` for design errors. A design error can still leave artifacts on disk. A valid part submission requires exit code `0`, a non-empty `.nc` file, and the blueprint for review.
 
 ## Open decisions
 
@@ -163,25 +157,26 @@ The success check is **a non-empty `.nc` file exists**.
 
 **Locating mill_ui (needed for [4]).** The compile subprocess needs mill_ui's repo root as cwd and an interpreter carrying its dependencies. Whether that is a path constant, an environment variable, or a real install is open; the environment is guaranteed to have mill_ui present and runnable either way.
 
-**Multi-`.nc`-per-part → how a job reaches the sender.** A part compiles to one `.nc` file per tool; `sentinel-send run` takes one `job.nc`. Either concatenate passes into one stream or send them in sequence with tool-changes between. This is a sender streaming concern. A single-tool part produces a single `.nc`, so the decision does not arise until a second tool is in play.
+**Multi-`.nc`-per-part → how a job reaches the sender.** mill_ui emits `.nc` files per pass and `sentinel-sender run` takes one file. Options include combining passes into one stream or submitting them in sequence with tool changes. The first demonstration uses one pass and one file.
 
-## Blocked on sibling projects
+## Integration dependencies
 
-Work that lands in a sibling repo before live can use it.
-
-- **[6] Send glue, machine commands** — sentinel-send exposes only `run job.nc`; `pause`/`resume`/`status`/`recover` are stubs. Running a machine command (home, unlock) has no path. This blocks the machine-command half of the pipeline; a part reaches the controller today through `run`.
-- **[6] Send glue, controller state** — refusing a command whose allowed-from states do not hold requires reading the controller's state, and `status` is a stub. The machine-command path has to report state.
-- **[7] Verify, first form** — `_cmd_run` prints a five-line human block under `--quiet` and sets no exit code, so a job that alarms exits 0. [7] needs lines-sent, final state, and alarm as a stable result.
-- **[7] Verify, later form** — diffing a motion trace against the planned path needs a trace. grblsim tracks motion in `position.py` but does not export it.
-- **Jog** — grblsim has no `$J=` handler; `SYSTEM_COMMANDS` covers `$X`, `$H`, `$$`, `$I`. Homing works today, so this blocks jog and nothing else.
+- **[6] Send glue** uses SentinelSender's machine commands and controller status. Job submission uses `sentinel-sender run FILE --json`. Confirm the installed CLI and service before integration.
+- **[7] Verify** consumes SentinelSender's structured results. Confirm the fields for sent lines, final state, and alarms against the current contract when specifying verification.
+- **Simulation** exercises the first demonstration with homing and status. Check the simulator revision for `$J=` support before exercising jog and for trace export before implementing the later verification stage.
 
 ## Build order
 
 1. **Project skeleton** — prerequisite for everything.
-2. **Compile glue** — depends on skeleton. Pinned contract; resolve the jobs-workspace layout first.
+2. **Compile glue** — depends on the skeleton. Resolve the jobs-workspace layout and validate against the current mill_ui contract.
 3. **Command list** — depends on skeleton. Structure and loader; independent of the compile glue.
-4. **Send glue** — depends on the command list and on sentinel-send's machine-command path.
-5. **Verify, first form** — depends on send glue, the command list, and a stable result from `sentinel-send run`.
+4. **Send glue** — depends on the command list, approval enforcement, and the Sender CLI.
+5. **Verify, first form** — depends on send glue, the command list, and the structured Sender result.
 
 The feasibility check follows once shop state exists. [7]'s later form follows
 once grblsim exports a trace.
+
+## Design references
+
+- [Conversation extract on Sentinel and mill_ui Live](https://github.com/qprime/TenneCNC_LLC/blob/main/notes/conversation_extract_sentinal_and_millui_live.md)
+- [Original SentinelSender specification](https://github.com/qprime/TenneCNC_LLC/blob/main/Domains/Manufacturing/Designs/sentinel_sender_v0_spec.md)
