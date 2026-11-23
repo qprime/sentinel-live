@@ -19,3 +19,8 @@
 - [Build and verify](docs/workflows/implement.md#verify-a-change)
 - [Diagnose a problem](docs/workflows/diagnose-and-measure.md)
 - [Review and close out a change](docs/workflows/review.md)
+
+## Repository workflow
+
+- Work directly on `main` and push completed, verified changes there.
+- Use a separate branch, worktree, or pull request when the project owner requests one.
