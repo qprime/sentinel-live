@@ -2,7 +2,7 @@
 
 Rules for AI agents writing markdown in sentinel-live.
 
-Markdown here is a content-bearing artifact, not formatted prose. The README, the command files, and any notes are read by humans *and* parsed by other agents — so the structure has to behave as a structure, not just look like one.
+Markdown here is a content-bearing artifact, not formatted prose. The README, the workflow documents, and any notes are read by humans *and* parsed by other agents — so the structure has to behave as a structure, not just look like one.
 
 Each rule has: the rule (imperative), a right/wrong example, and the failure mode if violated.
 
@@ -79,11 +79,11 @@ File paths, function names, command-line invocations, type names, schema fields,
 ```markdown
 # Right
 The `home` command sends `$H` and expects the controller to reach the `Idle` state.
-Run `sentinel-send run job.nc` to send a job.
+Run `sentinel-sender run job.nc` to send a job.
 
 # Wrong
 The home command sends $H and expects the controller to reach the Idle state.
-Run sentinel-send run job.nc to send a job.
+Run sentinel-sender run job.nc to send a job.
 ```
 
 **Failure mode:** prose-rendering pipelines (link extractors, search indexers) treat code-shaped strings as words; copy-paste from rendered output silently mangles the token.
@@ -167,6 +167,6 @@ A sentence that restates the previous sentence is dead weight. A bullet that say
 
 ### When stating a machine result, be exact
 
-A tool's result line is what Claude reads to decide what's next. When documenting or drafting one, use exact numbers, exact states, exact tolerances — never "roughly," "about," or "should be fine." A result line that hedges is one that can't be trusted, and an untrustworthy line forces a person back to watching the machine, which the printed line exists to avoid.
+A Live entry point's result line tells the conversational agent what happened. When documenting or drafting one, use exact numbers, states, and tolerances so the agent can act on the reported result.
 
 **Failure mode:** false precision or vague hedging in a result line trains the reader to stop trusting the line.

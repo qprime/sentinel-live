@@ -1,0 +1,11 @@
+# Sentinel Live invariants
+
+These rules describe the intended runtime. See the [design](../design.md) for ownership and current implementation status. When a rule changes, update its owning design and verification together.
+
+| Rule | Where to verify it |
+| --- | --- |
+| Language interpretation is the only probabilistic stage. Feasibility checks, compilation, sending, and verification run deterministically. | [Pipeline](../design.md#the-pipeline-front-to-back) |
+| mill_ui owns PML compilation and G-code generation. SentinelSender owns controller communication and execution. Live invokes their public interfaces. | [mill_ui boundary](../design.md#how-live-sits-against-mill_ui) · [Sender boundary](../design.md#how-live-sits-against-sentinelsender) |
+| Interpretation and dispatch use the same loaded command list. Dispatch refuses a command when its allowed-from state is unverified or does not match. | [Command ownership](../design.md#ownership) |
+| A part job requires a successful compile and explicit operator approval of its blueprint before Live submits it to Sender. Revising the part requires approval of the newly compiled blueprint. | [Approval boundary](../design.md#the-pipeline-front-to-back) |
+| Verification reports the observed result. A Live entry point emits one stable, machine-readable result line on stdout and logs diagnostics on stderr. | [Verification](../design.md#what-7-compares) · [Python convention](../../conventions/python.md#sentinel-live-deltas) |
