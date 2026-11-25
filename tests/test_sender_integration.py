@@ -57,9 +57,10 @@ class FakeGrbl:
         self.master = master
         self.setup = setup
         self.stop = Event()
-        self.x, self.y = setup.start
-        self.z = 0.0
+        self.position = {"X": setup.start[0], "Y": setup.start[1], "Z": 0.0}
         self.homes = 0
+        self.offset = {"X": setup.work_zero_xy, "Y": setup.work_zero_xy, "Z": setup.work_zero_z}
+        self.manual: list[str] = []
         self.program: list[str] = []
 
     def run(self) -> None:
@@ -71,9 +72,9 @@ class FakeGrbl:
             for byte in os.read(self.master, 4096):
                 if byte == ord("?"):
                     self.reply(
-                        f"<Idle|MPos:{self.x},{self.y},{self.z}"
-                        f"|WCO:{self.setup.work_zero_xy},{self.setup.work_zero_xy},"
-                        f"{self.setup.work_zero_z}>\n"
+                        f"<Idle|MPos:{self.position['X']},{self.position['Y']},"
+                        f"{self.position['Z']}"
+                        f"|WCO:{self.offset['X']},{self.offset['Y']},{self.offset['Z']}>\n"
                     )
                 elif byte == 0x18:
                     self.reply("Grbl 1.1h ['$' for help]\n")
@@ -95,21 +96,29 @@ class FakeGrbl:
             "$H": "",
         }
         if line == "$H":
-            self.x, self.y = self.setup.start
-            self.z = 0.0
+            self.position.update(X=self.setup.start[0], Y=self.setup.start[1], Z=0.0)
             self.homes += 1
-        if line in responses:
+            self.manual.append(line)
+        jog = re.fullmatch(r"\$J=G91G21([XYZ])(-?[\d.]+)F[\d.]+", line)
+        zero = re.fullmatch(r"G10L20P0(X0|Y0|Z0|X0Y0Z0)", line)
+        if jog is not None:
+            axis, distance = jog.groups()
+            self.position[axis] += float(distance)
+            self.manual.append(line)
+            self.reply("ok\n")
+        elif zero is not None:
+            for axis in zero[1][::2]:
+                self.offset[axis] = self.position[axis]
+            self.manual.append(line)
+            self.reply("ok\n")
+        elif line in responses:
             self.reply(responses[line] + "ok\n")
         elif line and not line.startswith("$"):
             self.program.append(line)
             if re.match(r"G[01](?=[XYZF]|$)", line):
                 coordinates = dict(re.findall(r"([XYZ])(-?[\d.]+)", line))
-                if "X" in coordinates:
-                    self.x = float(coordinates["X"]) + self.setup.work_zero_xy
-                if "Y" in coordinates:
-                    self.y = float(coordinates["Y"]) + self.setup.work_zero_xy
-                if "Z" in coordinates:
-                    self.z = float(coordinates["Z"]) + self.setup.work_zero_z
+                for axis, value in coordinates.items():
+                    self.position[axis] = float(value) + self.offset[axis]
             self.reply("ok\n")
         elif line:
             self.reply("error:20\n")
@@ -138,13 +147,20 @@ def _wait_ready(endpoint: SenderEndpoint) -> None:
 
 
 @pytest.fixture
-def siblings() -> tuple[Path, str, str]:
-    sender_build = os.environ.get("SENTINEL_SENDER_BUILD")
+def sender_build() -> Path:
+    build = os.environ.get("SENTINEL_SENDER_BUILD")
+    if build is None:
+        pytest.skip("Set SENTINEL_SENDER_BUILD to run the Sender integration")
+    return Path(build).resolve()
+
+
+@pytest.fixture
+def siblings(sender_build: Path) -> tuple[Path, str, str]:
     mill_ui = os.environ.get("SENTINEL_MILL_UI")
     mill_python = os.environ.get("SENTINEL_MILL_UI_PYTHON")
-    if sender_build is None or mill_ui is None or mill_python is None:
-        pytest.skip("Set SENTINEL_SENDER_BUILD, SENTINEL_MILL_UI and SENTINEL_MILL_UI_PYTHON")
-    return Path(sender_build).resolve(), mill_ui, mill_python
+    if mill_ui is None or mill_python is None:
+        pytest.skip("Set SENTINEL_MILL_UI and SENTINEL_MILL_UI_PYTHON")
+    return sender_build, mill_ui, mill_python
 
 
 @contextmanager
@@ -202,6 +218,69 @@ def _target_options(endpoint: SenderEndpoint) -> list[str]:
         "--socket",
         str(endpoint.socket),
     ]
+
+
+@pytest.mark.parametrize("transport", ["local", "ssh"])
+def test_simulated_marker_touch_off_and_lift(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    sender_build: Path,
+    transport: str,
+) -> None:
+    ssh = loopback_ssh(tmp_path / "ssh", monkeypatch) if transport == "ssh" else nullcontext()
+    setup = SimSetup((0.0, 0.0), work_zero_xy=3)
+    with ssh as host, _simulation(sender_build, setup) as (endpoint, grbl, _root):
+        options = _target_options(endpoint)
+        if host is not None:
+            options.extend(["--ssh-host", host])
+
+        def command(*arguments: str) -> dict[str, object]:
+            report = _live(capsys, "command", *arguments, *options)
+            terminal = endpoint.call("operation", str(report["operation_id"]))
+            for field in ("service_id", "request_id", "operation_id", "command", "outcome"):
+                assert report[field] == terminal[field]
+            assert terminal["outcome"] == "completed"
+            assert terminal["state_after"]["controller"]["fresh"] is True
+            return report
+
+        command("home")
+        before = endpoint.call("status")["state"]["position"]["offset"]
+        assert (
+            _live(capsys, "command", "jog", "--axis", "x", "--distance-mm", "41", *options, code=1)[
+                "outcome"
+            ]
+            == "rejected"
+        )
+        assert grbl.manual == ["$H"]
+
+        command("jog", "--axis", "x", "--distance-mm", "10")
+        command("jog", "--axis", "y", "--distance-mm", "12")
+        touch = command("jog", "--axis", "z", "--distance-mm", "-5.5")
+        assert touch["machine_position_mm"] == {"x": 10, "y": 12, "z": -5.5}
+        zero_z = command("zero", "--axis", "z")
+        assert zero_z["work_position_mm"] == {"x": 7, "y": 9, "z": 0}
+        after = endpoint.call("status")["state"]["position"]["offset"]
+        assert (before["x_mm"], before["y_mm"]) == (after["x_mm"], after["y_mm"]) == (3, 3)
+        assert after["z_mm"] == -5.5
+        zero_all = command("zero", "--axis", "all")
+        assert zero_all["work_position_mm"] == {"x": 0, "y": 0, "z": 0}
+        lift = command("jog", "--axis", "z", "--distance-mm", "4")
+        assert lift["machine_position_mm"] == {"x": 10, "y": 12, "z": -1.5}
+        final = endpoint.call("operation", str(lift["operation_id"]))["state_after"]
+        assert final["work_reference"] is True
+        work = final["position"]["work"]
+        assert (work["x_mm"], work["y_mm"], work["z_mm"]) == (0, 0, 4)
+        assert grbl.manual == [
+            "$H",
+            "$J=G91G21X10.000000F300.000000",
+            "$J=G91G21Y12.000000F300.000000",
+            "$J=G91G21Z-5.500000F300.000000",
+            "G10L20P0Z0",
+            "G10L20P0X0Y0Z0",
+            "$J=G91G21Z4.000000F300.000000",
+        ]
+        assert not grbl.program
 
 
 @pytest.mark.parametrize("transport", ["local", "ssh"])

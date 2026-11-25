@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from sentinel_live.approval import confirm_review, prepare_review
-from sentinel_live.commands import load_commands
+from sentinel_live.commands import CommandArguments, load_commands
 from sentinel_live.compile import CompileConfig, CompileOutcome, PlotOptions, compile_pml
 from sentinel_live.dispatch import DispatchResult, dispatch_command
 from sentinel_live.feasibility import FeasibilityOutcome, PartRequest, check_part
@@ -197,8 +197,15 @@ def _command(args: argparse.Namespace) -> int:
         command = load_commands().find(args.command)
         if command is None:
             raise ValueError(f"Unknown machine command: {args.command}")
+        arguments = CommandArguments(
+            args.axis, float(args.distance_mm) if args.distance_mm is not None else None
+        )
         result = dispatch_command(
-            command, _sender_endpoint(args), args.machine_id, wait_seconds=args.wait_seconds
+            command,
+            _sender_endpoint(args),
+            args.machine_id,
+            wait_seconds=args.wait_seconds,
+            arguments=arguments,
         )
     except (OSError, ValueError, RecursionError) as error:
         result = DispatchResult(args.command, args.machine_id, diagnostic=str(error))
@@ -276,6 +283,8 @@ def _parser() -> argparse.ArgumentParser:
 
     dispatch_parser = commands.add_parser("command", help="Dispatch an explicit machine command")
     dispatch_parser.add_argument("command")
+    dispatch_parser.add_argument("--axis", help="Axis selector for the chosen command")
+    dispatch_parser.add_argument("--distance-mm", help="Signed jog distance in millimeters")
     dispatch_parser.add_argument("--machine-id", required=True)
     _sender_options(dispatch_parser)
     dispatch_parser.add_argument("--wait-seconds", type=float, default=100)

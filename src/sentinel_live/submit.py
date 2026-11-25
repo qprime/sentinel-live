@@ -39,7 +39,7 @@ class SenderEndpoint:
     socket: Path
     ssh: SshSender | None = None
 
-    def call(self, *arguments: str) -> dict[str, object]:
+    def call(self, *arguments: str, timeout_seconds: float | None = None) -> dict[str, object]:
         command = [str(self.executable), "--socket", str(self.socket), "--json", *arguments]
         timeout = _IPC_TIMEOUT_SECONDS
         if self.ssh is not None:
@@ -53,7 +53,7 @@ class SenderEndpoint:
                 capture_output=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=timeout,
+                timeout=timeout if timeout_seconds is None else timeout_seconds,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise ValueError(f"Sender {arguments[0]}: {error}") from error

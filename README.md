@@ -40,17 +40,49 @@ Use `sentinel-live verify --help` for saved Sender JSON replies and `sentinel-li
 
 ## Direct machine commands
 
-For an explicit homing request against the local simulator:
+For an explicit setup request against a local simulator, home the machine and
+jog toward the board corner. The example distances are relative millimeters.
+Choose each axis, direction, and distance from the current setup. Keep the
+marker clear of the board during XY travel and lower it in small Z increments
+until the tip touches.
 
 ```sh
 sentinel-live command home --machine-id "$SIM_MACHINE_ID" --socket "$SIM_SENDER_SOCKET"
+sentinel-live command jog --axis x --distance-mm 10 \
+  --machine-id "$SIM_MACHINE_ID" --socket "$SIM_SENDER_SOCKET"
+sentinel-live command jog --axis y --distance-mm 12 \
+  --machine-id "$SIM_MACHINE_ID" --socket "$SIM_SENDER_SOCKET"
+sentinel-live command jog --axis z --distance-mm -0.5 \
+  --machine-id "$SIM_MACHINE_ID" --socket "$SIM_SENDER_SOCKET"
 ```
 
-Live checks the selected Sender's fresh status before dispatch. A completed
-home requires Sender to confirm fresh `Idle` and a machine position. An
-accepted command can still be pending. For an explicit request on another
-Sender host, provide the host and its private socket with `--ssh-host` and
-`--socket`. The command can start motion on the selected machine.
+At the chosen origin, use `--axis all` to set X, Y, and Z together. Use
+`--axis z` when the XY origin is already set. That leaves the X/Y offsets in
+place. Use `--axis x` or `--axis y` to set those axes individually.
+
+```sh
+sentinel-live command zero --axis all --machine-id "$SIM_MACHINE_ID" --socket "$SIM_SENDER_SOCKET"
+sentinel-live command zero --axis z --machine-id "$SIM_MACHINE_ID" --socket "$SIM_SENDER_SOCKET"
+```
+
+Once Sender confirms work Z zero, jog up by a distance that clears the board
+and fixtures within the machine's travel.
+
+```sh
+sentinel-live command jog --axis z --distance-mm 4 \
+  --machine-id "$SIM_MACHINE_ID" --socket "$SIM_SENDER_SOCKET"
+```
+
+Live checks fresh status for the selected machine. A completed jog reports
+the requested axis and distance and Sender's final `machine_position_mm`.
+A completed zero reports the selected axes and the confirmed
+`work_position_mm` in the active work coordinate system. Wait for
+`completed` before continuing setup. Jog waits on one Sender connection.
+Home and zero can return `pending` with `--wait-seconds 0`.
+
+For an explicit request on another Sender host, provide the host and its private
+socket with `--ssh-host` and `--socket`. The command can start motion on the
+selected machine.
 
 ## Review and submit one part
 

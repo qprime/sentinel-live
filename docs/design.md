@@ -95,15 +95,15 @@ The operator explicitly approves the compiled blueprint before Live can submit i
 | 2 | Feasibility check | Check requested XY bounds against a saved shop setup | [#11](https://github.com/qprime/sentinel-live/issues/11) |
 | 4 | Compile glue | Allocate a revision workspace, invoke mill_ui, and return its artifacts or diagnostics | [#2](https://github.com/qprime/sentinel-live/issues/2) |
 | — | Approve | Record approval of the exact reviewed artifacts, output mode, and target machine | Enforced at part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). |
-| — | Command list | Shared data file and validation for the first direct command | Live uses the packaged list for eligibility and homing dispatch. [#9](https://github.com/qprime/sentinel-live/issues/9) |
-| 6 | Send glue | Enforce part approval and command state requirements, then invoke SentinelSender | Part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). Direct homing in [#9](https://github.com/qprime/sentinel-live/issues/9). |
+| — | Command list | Shared validation for direct machine commands | Packaged command names, arguments, allowed states, and completion evidence. |
+| 6 | Send glue | Enforce part approval and command state requirements, then invoke SentinelSender | Part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). [Homing](https://github.com/qprime/sentinel-live/issues/9), [jog and work zero](https://github.com/qprime/sentinel-live/issues/15). |
 | 7 | Verify | Compare saved results against operation identity and terminal evidence | [#6](https://github.com/qprime/sentinel-live/issues/6) |
 
 ## What [7] compares
 
-A **machine command** is verified against the command list's expected-state
-field: the controller reports its state, and [7] checks it against the state the
-list says that command should leave the machine in.
+A **machine command** is verified against the command list's expected state
+and position requirements using the matching terminal Sender operation. See
+[direct command ownership](#ownership) for the evidence each command uses.
 
 A **part** is verified against the terminal result for the approved and staged
 `.nc` file. Sender counts sendable lines from that file. Live compares terminal
@@ -122,23 +122,43 @@ state, machine state, command validity, execution state, safety constraints,
 telemetry truth, and verification results: they decide whether an operation is
 valid, perform it, observe the result, and report what happened.
 
-The agent uses the packaged command list when interpreting an explicit
-operator request. `sentinel-live command NAME --machine-id ID --socket PATH`
-resolves that name against the same validated list. Live reads Sender status
-and checks the target ID, controller freshness, and allowed-from state.
-Sender's suspended connection for a current controller alarm counts as
-reachable when the command allows `Alarm`. Sender checks admission again at
-dispatch.
+The agent and `sentinel-live command NAME --machine-id ID --socket PATH` use
+the same [packaged command list](../src/sentinel_live/commands.toml). Live
+validates the arguments before contacting Sender, then checks the target ID,
+controller freshness, and allowed-from state. Sender checks admission again
+at dispatch.
 
-Live issues one request bound to the observed Sender service ID and reads
-the result of that operation. The `command` result reports the machine,
-service, request and operation IDs when available, plus observed controller
-state and alarm. For `home`, completion requires fresh `Idle`, a verified
-machine reference with finite XYZ position, and no alarm. Explicit rejection
-or failure is preserved. An interrupted reply or incomplete evidence yields
-an uncertain result. Live makes a fresh motion request only for an explicit
-operator instruction. The simulated home-and-engraving scenario verifies
-the direct and approved part paths in order. [Issue #9](https://github.com/qprime/sentinel-live/issues/9)
+| Command | Live arguments | Pre-dispatch evidence | Terminal position evidence |
+| --- | --- | --- | --- |
+| `home` | None | `Idle` or `Alarm` | Verified machine reference and finite machine XYZ |
+| `jog` | `--axis x\|y\|z` and finite, nonzero `--distance-mm` | `Idle`, verified machine reference, finite machine XYZ, and verified jog envelope | Verified machine reference and finite machine XYZ |
+| `zero` | Explicit `--axis x\|y\|z\|all` | `Idle` | Finite work XYZ in the active work coordinate system |
+
+A suspended Sender connection is readable for `home` when it reports a
+current controller alarm. Sender owns homing, feed and travel limits, the jog
+destination check, and work-zero readback. A single-axis zero applies only to
+its selected axis. Sender confirms that axis at zero and leaves the other
+offsets in place.
+
+Live issues one request fenced to the observed Sender service ID. Home and
+zero submit and poll by operation ID. Jog uses Sender's waiting CLI with
+the explicit axis and signed distance, and keeps the originating connection
+through the result. Jog requires a positive `--wait-seconds` because Sender
+requests cancellation when that connection closes.
+
+Live correlates the reply by service, request, command, and operation IDs.
+Completion requires a matching machine ID, fresh `Idle`, no alarm, and the
+position evidence in the table. Jog reports the requested axis and distance
+plus Sender's `machine_position_mm`. Zero reports the axis selector and
+Sender's `work_position_mm`. An accepted operation can remain `pending`.
+Sender rejection or failure is preserved. An interrupted reply or incomplete
+evidence yields `uncertain`. Live makes a fresh motion request only for an
+explicit operator instruction.
+
+The [Sender integration tests](../tests/test_sender_integration.py) exercise
+marker touch-off and lift and the home-and-engraving sequence over a
+pseudo-terminal. The [manual marker setup](../README.md#direct-machine-commands)
+uses the same Live entry point.
 
 ## Shop setup and early feasibility
 
@@ -198,7 +218,7 @@ The [first plot integration contract](contracts/first-plot.md) proposes explicit
 
 - **[6] Send glue** uses SentinelSender's machine commands and controller status. Job submission uses `sentinel-sender run FILE --json`. Confirm the installed CLI and service before integration.
 - **[7] Verify** consumes SentinelSender's structured results. Confirm the fields for sent lines, final state, and alarms against the current contract when specifying verification.
-- **Simulation** exercises fixed-Z part submission first. The follow-on direct-command scenario also needs homing and status. Check the simulator revision for `$J=` support before exercising jog and for trace export before implementing the later verification stage.
+- **Simulation** exercises fixed-Z submission and direct commands through Sender on an isolated GRBL pseudo-terminal. The later trace verification stage requires simulator trace export.
 
 ## Build order
 

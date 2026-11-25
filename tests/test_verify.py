@@ -89,6 +89,7 @@ def test_home_requires_matching_ready_status_and_verified_reference() -> None:
         "schema_version": 1,
         "service_id": "service",
         "operation_id": "operation",
+        "command": "home",
         "outcome": "completed",
         "state_after": {
             "controller": {"state": "Idle", "fresh": True},

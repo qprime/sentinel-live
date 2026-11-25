@@ -3,8 +3,28 @@ from __future__ import annotations
 import re
 import tomllib
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import cache
 from importlib.resources import files
+from math import isfinite
+
+
+class PositionFrame(StrEnum):
+    MACHINE = "machine"
+    WORK = "work"
+
+
+@dataclass(frozen=True)
+class CommandArguments:
+    axis: str | None = None
+    distance_mm: float | None = None
+
+    def sender_arguments(self) -> tuple[str, ...]:
+        if self.axis is None:
+            return ()
+        if self.distance_mm is None:
+            return (self.axis,)
+        return (self.axis, str(self.distance_mm))
 
 
 @dataclass(frozen=True)
@@ -13,6 +33,11 @@ class MachineCommand:
     allowed_from: tuple[str, ...]
     expected_state: str
     requires_machine_reference: bool
+    axes: tuple[str, ...] = ()
+    requires_distance: bool = False
+    keep_connection: bool = False
+    requires_verified_jog_envelope: bool = False
+    result_position: PositionFrame | None = None
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", self.name):
@@ -23,6 +48,25 @@ class MachineCommand:
             raise ValueError(f"Command {self.name} has an empty allowed state")
         if len(set(self.allowed_from)) != len(self.allowed_from):
             raise ValueError(f"Command {self.name} has duplicate allowed states")
+
+        if any(axis not in ("x", "y", "z", "all") for axis in self.axes) or len(
+            set(self.axes)
+        ) != len(self.axes):
+            raise ValueError(f"Command {self.name} has invalid or duplicate axes")
+        if self.requires_distance and not self.axes:
+            raise ValueError(f"Command {self.name} requires a distance without an axis")
+
+    def validate_arguments(self, arguments: CommandArguments) -> None:
+        if self.axes and arguments.axis not in self.axes:
+            raise ValueError(f"{self.name} requires --axis {'|'.join(self.axes)}")
+        if not self.axes and arguments.axis is not None:
+            raise ValueError(f"{self.name} does not accept --axis")
+        distance = arguments.distance_mm
+        if self.requires_distance:
+            if distance is None or not isfinite(distance) or distance == 0:
+                raise ValueError(f"{self.name} requires a finite, nonzero --distance-mm")
+        elif distance is not None:
+            raise ValueError(f"{self.name} does not accept --distance-mm")
 
 
 @dataclass(frozen=True)
@@ -53,15 +97,38 @@ def parse_commands(source: str) -> CommandList:
         allowed = record.get("allowed_from")
         expected = record.get("expected_state")
         reference = record.get("requires_machine_reference")
+        axes = record.get("axes", [])
+        distance = record.get("requires_distance", False)
+        keep_connection = record.get("keep_connection", False)
+        envelope = record.get("requires_verified_jog_envelope", False)
+        position = record.get("result_position")
         if (
             not isinstance(name, str)
             or not isinstance(allowed, list)
             or any(not isinstance(state, str) for state in allowed)
             or not isinstance(expected, str)
             or not isinstance(reference, bool)
+            or not isinstance(axes, list)
+            or any(not isinstance(axis, str) for axis in axes)
+            or not isinstance(distance, bool)
+            or not isinstance(keep_connection, bool)
+            or not isinstance(envelope, bool)
+            or (position is not None and not isinstance(position, str))
         ):
             raise ValueError(f"Invalid command record: {name!r}")
-        commands.append(MachineCommand(name, tuple(allowed), expected, reference))
+        commands.append(
+            MachineCommand(
+                name,
+                tuple(allowed),
+                expected,
+                reference,
+                axes=tuple(axes),
+                requires_distance=distance,
+                keep_connection=keep_connection,
+                requires_verified_jog_envelope=envelope,
+                result_position=PositionFrame(position) if position is not None else None,
+            )
+        )
     return CommandList(tuple(commands))
 
 

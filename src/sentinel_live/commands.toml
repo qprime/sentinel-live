@@ -3,3 +3,22 @@ name = "home"
 allowed_from = ["Idle", "Alarm"]
 expected_state = "Idle"
 requires_machine_reference = true
+
+[[command]]
+name = "jog"
+allowed_from = ["Idle"]
+expected_state = "Idle"
+requires_machine_reference = true
+axes = ["x", "y", "z"]
+requires_distance = true
+keep_connection = true
+requires_verified_jog_envelope = true
+result_position = "machine"
+
+[[command]]
+name = "zero"
+allowed_from = ["Idle"]
+expected_state = "Idle"
+requires_machine_reference = false
+axes = ["x", "y", "z", "all"]
+result_position = "work"

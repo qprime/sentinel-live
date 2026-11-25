@@ -7,7 +7,7 @@ from enum import StrEnum
 from math import isfinite
 from typing import cast
 
-from sentinel_live.commands import MachineCommand
+from sentinel_live.commands import MachineCommand, PositionFrame
 
 SENDER_SCHEMA_VERSION = 1
 
@@ -32,6 +32,17 @@ class OperationIdentity:
 
 
 @dataclass(frozen=True)
+class CommandPosition:
+    frame: PositionFrame
+    x_mm: float
+    y_mm: float
+    z_mm: float
+
+    def fields(self) -> dict[str, dict[str, float]]:
+        return {f"{self.frame}_position_mm": {"x": self.x_mm, "y": self.y_mm, "z": self.z_mm}}
+
+
+@dataclass(frozen=True)
 class Verification:
     identity: OperationIdentity
     outcome: VerificationOutcome = VerificationOutcome.UNCERTAIN
@@ -41,20 +52,22 @@ class Verification:
     alarm: int | None = None
     diagnostic: str = ""
 
+    command_position: CommandPosition | None = None
+
     def result_line(self) -> str:
-        return json.dumps(
-            {
-                "step": "verify",
-                "outcome": self.outcome,
-                "operation_id": self.identity.operation_id,
-                "run_id": self.identity.run_id,
-                "expected_lines": self.expected_lines,
-                "completed_lines": self.completed_lines,
-                "controller_state": self.controller_state,
-                "alarm": self.alarm,
-            },
-            separators=(",", ":"),
-        )
+        fields: dict[str, object] = {
+            "step": "verify",
+            "outcome": self.outcome,
+            "operation_id": self.identity.operation_id,
+            "run_id": self.identity.run_id,
+            "expected_lines": self.expected_lines,
+            "completed_lines": self.completed_lines,
+            "controller_state": self.controller_state,
+            "alarm": self.alarm,
+        }
+        if self.command_position is not None:
+            fields.update(self.command_position.fields())
+        return json.dumps(fields, separators=(",", ":"))
 
 
 def _object(value: object) -> Mapping[str, object]:
@@ -110,6 +123,10 @@ def command_allowed(command: MachineCommand, raw: str, service_id: str) -> bool:
         and (connection == "ready" or alarm_readable)
         and controller.get("fresh") is True
         and controller_state in command.allowed_from
+        and (
+            not command.requires_verified_jog_envelope
+            or (state.get("verified_jog_envelope") is True and _verified_machine_reference(state))
+        )
     )
 
 
@@ -193,16 +210,35 @@ def verify_part(raw: str, identity: OperationIdentity) -> Verification:
     return replace(report, outcome=VerificationOutcome.COMPLETED)
 
 
+def _finite_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return float(value) if isfinite(value) else None
+    except OverflowError:
+        return None
+
+
+def _command_position(state: Mapping[str, object], frame: PositionFrame) -> CommandPosition | None:
+    position = _object(_object(state.get("position")).get(frame))
+    x = _finite_number(position.get("x_mm"))
+    y = _finite_number(position.get("y_mm"))
+    z = _finite_number(position.get("z_mm"))
+    if x is None or y is None or z is None:
+        return None
+    return CommandPosition(frame, x, y, z)
+
+
 def _verified_machine_reference(state: Mapping[str, object]) -> bool:
-    position = _object(_object(state.get("position")).get("machine"))
-    for axis in ("x_mm", "y_mm", "z_mm"):
-        value = position.get(axis)
-        if type(value) is not int and not (isinstance(value, float) and isfinite(value)):
-            return False
-    return state.get("machine_reference") is True
+    return (
+        state.get("machine_reference") is True
+        and _command_position(state, PositionFrame.MACHINE) is not None
+    )
 
 
-def verify_command(raw: str, identity: OperationIdentity, command: MachineCommand) -> Verification:
+def verify_command(
+    raw: str, identity: OperationIdentity, command: MachineCommand, *, machine_id: str | None = None
+) -> Verification:
     report = Verification(identity)
     try:
         reply = _load(raw)
@@ -212,8 +248,19 @@ def verify_command(raw: str, identity: OperationIdentity, command: MachineComman
     terminal = _terminal_check(reply, report)
     if terminal is not None:
         return terminal
+    if reply.get("command") != command.name or (
+        machine_id is not None and state.get("machine_id") != machine_id
+    ):
+        return replace(
+            report, diagnostic="Terminal reply identifies a different command or machine"
+        )
     if not _confirmed_state(state, command.expected_state) or (
         command.requires_machine_reference and not _verified_machine_reference(state)
     ):
         return replace(report, diagnostic="Terminal reply lacks required command evidence")
-    return replace(report, outcome=VerificationOutcome.COMPLETED)
+    position = None
+    if command.result_position is not None:
+        position = _command_position(state, command.result_position)
+        if position is None:
+            return replace(report, diagnostic="Terminal reply lacks the confirmed position")
+    return replace(report, outcome=VerificationOutcome.COMPLETED, command_position=position)

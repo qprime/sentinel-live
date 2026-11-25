@@ -6,7 +6,7 @@ from math import isfinite
 from time import monotonic, sleep
 from uuid import uuid4
 
-from sentinel_live.commands import MachineCommand
+from sentinel_live.commands import CommandArguments, MachineCommand
 from sentinel_live.submit import SenderEndpoint
 from sentinel_live.verify import (
     OperationIdentity,
@@ -19,6 +19,7 @@ from sentinel_live.verify import (
 )
 
 _POLL_SECONDS = 0.2
+_NO_ARGUMENTS = CommandArguments()
 
 
 @dataclass(frozen=True)
@@ -30,10 +31,11 @@ class DispatchResult:
     request_id: str | None = None
     verification: Verification | None = None
     diagnostic: str = ""
+    arguments: CommandArguments = _NO_ARGUMENTS
 
-    def fields(self) -> dict[str, str | int | None]:
+    def fields(self) -> dict[str, object]:
         verification = self.verification
-        return {
+        fields: dict[str, object] = {
             "step": "command",
             "command": self.command,
             "machine_id": self.machine_id,
@@ -44,6 +46,18 @@ class DispatchResult:
             "controller_state": verification.controller_state if verification else None,
             "alarm": verification.alarm if verification else None,
         }
+
+        if self.arguments.axis is not None:
+            fields["axis"] = self.arguments.axis
+        if self.arguments.distance_mm is not None:
+            fields["distance_mm"] = self.arguments.distance_mm
+        if (
+            self.outcome is VerificationOutcome.COMPLETED
+            and verification is not None
+            and verification.command_position is not None
+        ):
+            fields.update(verification.command_position.fields())
+        return fields
 
 
 def _observe(
@@ -87,18 +101,30 @@ def _observe(
             outcome=VerificationOutcome.UNCERTAIN,
             diagnostic="Sender operation identity changed while checking the result",
         )
-    verified = verify_command(json.dumps(reply), identity, command)
+    verified = verify_command(json.dumps(reply), identity, command, machine_id=result.machine_id)
     return replace(
         result, outcome=verified.outcome, verification=verified, diagnostic=verified.diagnostic
     )
 
 
 def dispatch_command(
-    command: MachineCommand, endpoint: SenderEndpoint, machine_id: str, *, wait_seconds: float
+    command: MachineCommand,
+    endpoint: SenderEndpoint,
+    machine_id: str,
+    *,
+    wait_seconds: float,
+    arguments: CommandArguments = _NO_ARGUMENTS,
 ) -> DispatchResult:
     result = DispatchResult(command.name, machine_id)
+    try:
+        command.validate_arguments(arguments)
+    except ValueError as error:
+        return replace(result, diagnostic=str(error))
+    result = replace(result, arguments=arguments)
     if not isfinite(wait_seconds) or wait_seconds < 0:
         return replace(result, diagnostic="Wait duration must be finite and nonnegative")
+    if command.keep_connection and wait_seconds == 0:
+        return replace(result, diagnostic=f"{command.name} requires a positive wait duration")
     try:
         status = endpoint.call("status")
     except (OSError, ValueError) as error:
@@ -118,9 +144,15 @@ def dispatch_command(
         result, service_id=service_id, request_id=request_id, outcome=VerificationOutcome.UNCERTAIN
     )
     try:
-        reply = endpoint.call(
-            command.name, "--submit", "--service-id", service_id, "--request-id", request_id
-        )
+        fence = ("--service-id", service_id, "--request-id", request_id)
+        sender_arguments = arguments.sender_arguments()
+        if command.keep_connection:
+            # Sender cancels the motion if its originating client disconnects.
+            reply = endpoint.call(
+                command.name, *sender_arguments, *fence, timeout_seconds=wait_seconds
+            )
+            return _observe(result, command, reply)
+        reply = endpoint.call(command.name, *sender_arguments, "--submit", *fence)
         result = _observe(result, command, reply)
         if result.outcome is not VerificationOutcome.PENDING or wait_seconds == 0:
             return result
