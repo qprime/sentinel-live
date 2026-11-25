@@ -38,6 +38,20 @@ To plot one path from a generated mill_ui blueprint, use the SVG as the input an
 
 Use `sentinel-live verify --help` for saved Sender JSON replies and `sentinel-live check-command --help` for checks against a saved status reply. `check-part` accepts a [saved shop snapshot](docs/design.md#shop-setup-and-early-feasibility) and XY bounds in work coordinates. These commands operate on local files.
 
+## Direct machine commands
+
+For an explicit homing request against the local simulator:
+
+```sh
+sentinel-live command home --machine-id "$SIM_MACHINE_ID" --socket "$SIM_SENDER_SOCKET"
+```
+
+Live checks the selected Sender's fresh status before dispatch. A completed
+home requires Sender to confirm fresh `Idle` and a machine position. An
+accepted command can still be pending. For an explicit request on another
+Sender host, provide the host and its private socket with `--ssh-host` and
+`--socket`. The command can start motion on the selected machine.
+
 ## Review and submit one part
 
 Use the `revision` from a successful `compile` result. Review the SVG at the

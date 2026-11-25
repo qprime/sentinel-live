@@ -95,8 +95,8 @@ The operator explicitly approves the compiled blueprint before Live can submit i
 | 2 | Feasibility check | Check requested XY bounds against a saved shop setup | [#11](https://github.com/qprime/sentinel-live/issues/11) |
 | 4 | Compile glue | Allocate a revision workspace, invoke mill_ui, and return its artifacts or diagnostics | [#2](https://github.com/qprime/sentinel-live/issues/2) |
 | — | Approve | Record approval of the exact reviewed artifacts, output mode, and target machine | Enforced at part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). |
-| — | Command list | Shared data file and validation for the first direct command | Offline eligibility checks available. Dispatch follows in [#9](https://github.com/qprime/sentinel-live/issues/9). |
-| 6 | Send glue | Enforce part approval and command state requirements, then invoke SentinelSender | Part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). Command dispatch follows in [#9](https://github.com/qprime/sentinel-live/issues/9). |
+| — | Command list | Shared data file and validation for the first direct command | Live uses the packaged list for eligibility and homing dispatch. [#9](https://github.com/qprime/sentinel-live/issues/9) |
+| 6 | Send glue | Enforce part approval and command state requirements, then invoke SentinelSender | Part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). Direct homing in [#9](https://github.com/qprime/sentinel-live/issues/9). |
 | 7 | Verify | Compare saved results against operation identity and terminal evidence | [#6](https://github.com/qprime/sentinel-live/issues/6) |
 
 ## What [7] compares
@@ -122,10 +122,23 @@ state, machine state, command validity, execution state, safety constraints,
 telemetry truth, and verification results: they decide whether an operation is
 valid, perform it, observe the result, and report what happened.
 
-The agent reads the command list at interpretation so the conversation avoids
-proposing something the machine can't do from its current state, and that read
-is advisory. [6] reads the same list again after the boundary and refuses the
-command if the allowed-from states do not hold. Both read the loaded list.
+The agent uses the packaged command list when interpreting an explicit
+operator request. `sentinel-live command NAME --machine-id ID --socket PATH`
+resolves that name against the same validated list. Live reads Sender status
+and checks the target ID, controller freshness, and allowed-from state.
+Sender's suspended connection for a current controller alarm counts as
+reachable when the command allows `Alarm`. Sender checks admission again at
+dispatch.
+
+Live issues one request bound to the observed Sender service ID and reads
+the result of that operation. The `command` result reports the machine,
+service, request and operation IDs when available, plus observed controller
+state and alarm. For `home`, completion requires fresh `Idle`, a verified
+machine reference with finite XYZ position, and no alarm. Explicit rejection
+or failure is preserved. An interrupted reply or incomplete evidence yields
+an uncertain result. Live makes a fresh motion request only for an explicit
+operator instruction. The simulated home-and-engraving scenario verifies
+the direct and approved part paths in order. [Issue #9](https://github.com/qprime/sentinel-live/issues/9)
 
 ## Shop setup and early feasibility
 

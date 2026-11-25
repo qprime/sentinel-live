@@ -8,20 +8,19 @@ Compile an existing PML rectangle using mill_ui's plot output. Review the SVG, s
 
 > Home the machine, then engrave a 250 mm compass rose on that panel.
 
-One sentence, both kinds of input, run against the selected simulation setup. `home` resolves through
-the command list and the controller moves within seconds. The compass rose
-becomes PML, compiles through mill_ui, and runs once you have approved the
-blueprint.
+The agent selects `home` from the command list and Live verifies the result
+through Sender. The 250 mm compass rose compiles through mill_ui and runs
+after the operator approves its blueprint. [Issue #9](https://github.com/qprime/sentinel-live/issues/9)
 
-The [original compass rose recipe](https://github.com/qprime/mill_ui/blob/5689616557e2798b3b284be5660297face962d0c/docs/recipes/79_radial_compass_rose/example.pml.yml) specifies a 250 mm drawing. The original compile used one 1 mm tool at 0.3 mm depth and produced one `.nc` file.
+The process test compiles the original MDF engraving recipe using mill_ui's
+`altmill_4x4` planning profile and submits one program to a simulated GRBL
+controller. The program uses Z motion and spindle commands in simulation.
+The fixed-Z pen demonstration is the supervised rectangle in #8.
+[Original compass rose recipe](https://github.com/qprime/mill_ui/blob/5689616557e2798b3b284be5660297face962d0c/docs/recipes/79_radial_compass_rose/example.pml.yml) · [Simulation test](contracts/first-plot.md#simulation-and-acceptance)
 
-The follow-on verifies the direct-command and approved part paths in simulation. A machine plot uses the fixed-Z output contract.
-
-The [SentinelSender CLI](https://github.com/qprime/SentinelSender/blob/main/docs/contracts/commands.md) exposes homing, status, and job submission. Live submits and verifies a single approved part. The combined demo needs direct homing dispatch and its verification against the simulator.
-
-The run ends in one printed line naming what was homed, how much was sent
-against how much was planned, and whether anything alarmed. Its exact format is
-pinned when [7] is spec'd.
+The home and send steps each emit a Live JSON result. The combined test
+reports the home operation, the engraving run, the expected and completed
+line counts, and the final controller state and alarm.
 
 ## The same pipeline against the machine
 
@@ -35,7 +34,7 @@ The tiers describe what the operator can ask for. The home-and-compass-rose scen
 
 | Tier | Example | What it needs |
 |------|---------|---------------|
-| Explicit machine commands | "Home." "Unlock." | The command list, [6], [7] |
+| Explicit machine commands | "Home." | The command list, [6], [7] |
 | Explicit part intent | "Engrave a 250 mm compass rose." | [4], and shop state for [2] |
 | Contextual intent | "Make another one, 10 mm to the right." | Job history — what was made, where, with what |
 | Grounded spatial intent | "Start here." "What's between these two points?" | Cameras, sensors, a mapping from observation to machine space |

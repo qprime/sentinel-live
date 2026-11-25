@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass
+from functools import cache
 from importlib.resources import files
 
 
@@ -13,9 +15,11 @@ class MachineCommand:
     requires_machine_reference: bool
 
     def __post_init__(self) -> None:
-        if not self.name or not self.expected_state or not self.allowed_from:
+        if not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", self.name):
+            raise ValueError(f"Command name is not a valid Sender verb: {self.name!r}")
+        if not self.expected_state.strip() or not self.allowed_from:
             raise ValueError("Command name, expected state, and allowed states are required")
-        if any(not state for state in self.allowed_from):
+        if any(not state.strip() for state in self.allowed_from):
             raise ValueError(f"Command {self.name} has an empty allowed state")
         if len(set(self.allowed_from)) != len(self.allowed_from):
             raise ValueError(f"Command {self.name} has duplicate allowed states")
@@ -61,5 +65,6 @@ def parse_commands(source: str) -> CommandList:
     return CommandList(tuple(commands))
 
 
+@cache
 def load_commands() -> CommandList:
     return parse_commands(files("sentinel_live").joinpath("commands.toml").read_text("utf-8"))

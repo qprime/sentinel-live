@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from sentinel_live.approval import confirm_review, prepare_review
 from sentinel_live.commands import load_commands
 from sentinel_live.compile import CompileConfig, CompileOutcome, PlotOptions, compile_pml
+from sentinel_live.dispatch import DispatchResult, dispatch_command
 from sentinel_live.feasibility import FeasibilityOutcome, PartRequest, check_part
 from sentinel_live.machine_registry import MachineSelection
 from sentinel_live.modes import PartMode
@@ -104,6 +105,19 @@ def _sender_executable(path: Path | None) -> Path:
     return path.expanduser().absolute() if path is not None else Path("sentinel-sender")
 
 
+def _sender_endpoint(
+    args: argparse.Namespace, *, remote_jobs: PurePosixPath | None = None
+) -> SenderEndpoint:
+    if args.ssh_host is None:
+        if remote_jobs is not None:
+            raise ValueError("--remote-jobs requires --ssh-host")
+        return SenderEndpoint(_sender_executable(args.sender), args.socket.expanduser().absolute())
+    sender = args.sender or _DEFAULT_REMOTE_SENDER
+    if not args.socket.is_absolute() or not sender.is_absolute():
+        raise ValueError("The SSH Sender executable and socket paths must be absolute")
+    return SenderEndpoint(sender, args.socket, SshSender(args.ssh_host, remote_jobs))
+
+
 def _submission_result(step: str, revision: Path, report: Submission) -> int:
     if report.diagnostic:
         logger.warning("%s", report.diagnostic)
@@ -125,19 +139,7 @@ def _send(args: argparse.Namespace) -> int:
         result = load_compile(revision)
         review = prepare_review(result, args.machine_id)
         approval = confirm_review(review, approved=args.approve == review.approval_id)
-        if args.ssh_host is None:
-            if args.remote_jobs is not None:
-                raise ValueError("--remote-jobs requires --ssh-host")
-            endpoint = SenderEndpoint(
-                _sender_executable(args.sender), args.socket.expanduser().absolute()
-            )
-        else:
-            sender = args.sender or _DEFAULT_REMOTE_SENDER
-            if not args.socket.is_absolute() or not sender.is_absolute():
-                raise ValueError("The SSH Sender executable and socket paths must be absolute")
-            endpoint = SenderEndpoint(
-                sender, args.socket, SshSender(args.ssh_host, args.remote_jobs)
-            )
+        endpoint = _sender_endpoint(args, remote_jobs=args.remote_jobs)
         report = send_part(result, approval, endpoint, wait_seconds=args.wait_seconds)
     except (OSError, ValueError, RecursionError) as error:
         report = Submission(VerificationOutcome.REJECTED, str(error))
@@ -190,6 +192,30 @@ def _check_command(args: argparse.Namespace) -> int:
     return int(not allowed)
 
 
+def _command(args: argparse.Namespace) -> int:
+    try:
+        command = load_commands().find(args.command)
+        if command is None:
+            raise ValueError(f"Unknown machine command: {args.command}")
+        result = dispatch_command(
+            command, _sender_endpoint(args), args.machine_id, wait_seconds=args.wait_seconds
+        )
+    except (OSError, ValueError, RecursionError) as error:
+        result = DispatchResult(args.command, args.machine_id, diagnostic=str(error))
+    if result.diagnostic:
+        logger.warning("%s", result.diagnostic)
+    print(json.dumps(result.fields(), separators=(",", ":")))
+    if result.outcome is VerificationOutcome.PENDING:
+        return 4
+    return int(result.outcome is not VerificationOutcome.COMPLETED)
+
+
+def _sender_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--socket", type=Path, required=True)
+    parser.add_argument("--ssh-host", help="Sender host or alias from OpenSSH configuration")
+    parser.add_argument("--sender", type=Path)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sentinel-live")
     commands = parser.add_subparsers(required=True)
@@ -216,12 +242,10 @@ def _parser() -> argparse.ArgumentParser:
     send_parser.add_argument("revision", type=Path)
     send_parser.add_argument("--machine-id", required=True)
     send_parser.add_argument("--approve", metavar="APPROVAL_ID")
-    send_parser.add_argument("--socket", type=Path, required=True)
-    send_parser.add_argument("--ssh-host", help="Sender host or alias from OpenSSH configuration")
+    _sender_options(send_parser)
     send_parser.add_argument(
         "--remote-jobs", type=PurePosixPath, help="Private staging root on the Sender host"
     )
-    send_parser.add_argument("--sender", type=Path)
     send_parser.add_argument("--wait-seconds", type=float, default=30)
     send_parser.set_defaults(handler=_send)
 
@@ -249,6 +273,13 @@ def _parser() -> argparse.ArgumentParser:
     check_parser.add_argument("--mode", type=PartMode, choices=list(PartMode), required=True)
     check_parser.add_argument("--tool-id")
     check_parser.set_defaults(handler=_check)
+
+    dispatch_parser = commands.add_parser("command", help="Dispatch an explicit machine command")
+    dispatch_parser.add_argument("command")
+    dispatch_parser.add_argument("--machine-id", required=True)
+    _sender_options(dispatch_parser)
+    dispatch_parser.add_argument("--wait-seconds", type=float, default=100)
+    dispatch_parser.set_defaults(handler=_command)
 
     command_parser = commands.add_parser(
         "check-command", help="Check a command against saved status"

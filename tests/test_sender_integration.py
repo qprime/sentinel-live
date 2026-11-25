@@ -6,7 +6,9 @@ import re
 import select
 import subprocess
 import tty
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -29,21 +31,35 @@ children:
     at: {x: 10mm, y: 10mm, width: 6mm, height: 4mm}
 """
 MACHINE_ID = "live-test-plotter"
+COMPASS_ROSE = Path(__file__).parent / "fixtures/compass_rose.pml.yml"
 SETTINGS = (
     "$0=10\n$1=25\n$2=0\n$3=0\n$4=0\n$5=0\n$6=0\n$10=1\n$11=0.01\n$12=0.002\n$13=0\n$20=0\n$21=1\n$22=1\n$23=3\n"
     "$24=25.0\n$25=500.0\n$26=250\n$27=2.0\n$30=10000\n$31=0\n$32=0\n"
     "$100=100.0\n$101=100.0\n$102=100.0\n$110=1500.0\n$111=1500.0\n$112=500.0\n"
-    "$120=10.0\n$121=10.0\n$122=10.0\n$130=400.0\n$131=400.0\n$132=80.0\n"
+    "$120=10.0\n$121=10.0\n$122=10.0\n$130=400.0\n$131=400.0\n"
 )
+
+
+@dataclass(frozen=True)
+class SimSetup:
+    start: tuple[float, float]
+    xy_max: int = 40
+    z_min: int = -20
+    work_zero_z: int = -5
+    work_zero_xy: int = 0
+    z_travel: int = 80
 
 
 class FakeGrbl:
     """A serial fixture for Sender's process tests, backed only by a new pseudo-terminal."""
 
-    def __init__(self, master: int, start: tuple[float, float]) -> None:
+    def __init__(self, master: int, setup: SimSetup) -> None:
         self.master = master
+        self.setup = setup
         self.stop = Event()
-        self.x, self.y = start
+        self.x, self.y = setup.start
+        self.z = 0.0
+        self.homes = 0
         self.program: list[str] = []
 
     def run(self) -> None:
@@ -54,7 +70,11 @@ class FakeGrbl:
                 continue
             for byte in os.read(self.master, 4096):
                 if byte == ord("?"):
-                    self.reply(f"<Idle|MPos:{self.x},{self.y},-5|WCO:0,0,-5>\n")
+                    self.reply(
+                        f"<Idle|MPos:{self.x},{self.y},{self.z}"
+                        f"|WCO:{self.setup.work_zero_xy},{self.setup.work_zero_xy},"
+                        f"{self.setup.work_zero_z}>\n"
+                    )
                 elif byte == 0x18:
                     self.reply("Grbl 1.1h ['$' for help]\n")
                 elif byte == ord("\n"):
@@ -69,18 +89,27 @@ class FakeGrbl:
     def execute(self, line: str) -> None:
         responses = {
             "$I": "[VER:1.1h.20190825:]\n[OPT:V,15,128]\n",
-            "$$": SETTINGS,
+            "$$": SETTINGS + f"$132={self.setup.z_travel}.0\n",
             "$G": "[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F10 S0]\n",
             "$#": "[TLO:0.000]\n",
             "$H": "",
         }
+        if line == "$H":
+            self.x, self.y = self.setup.start
+            self.z = 0.0
+            self.homes += 1
         if line in responses:
             self.reply(responses[line] + "ok\n")
         elif line and not line.startswith("$"):
             self.program.append(line)
-            match = re.fullmatch(r"G1X(-?[\d.]+)Y(-?[\d.]+)", line)
-            if match is not None:
-                self.x, self.y = map(float, match.groups())
+            if re.match(r"G[01](?=[XYZF]|$)", line):
+                coordinates = dict(re.findall(r"([XYZ])(-?[\d.]+)", line))
+                if "X" in coordinates:
+                    self.x = float(coordinates["X"]) + self.setup.work_zero_xy
+                if "Y" in coordinates:
+                    self.y = float(coordinates["Y"]) + self.setup.work_zero_xy
+                if "Z" in coordinates:
+                    self.z = float(coordinates["Z"]) + self.setup.work_zero_z
             self.reply("ok\n")
         elif line:
             self.reply("error:20\n")
@@ -108,22 +137,83 @@ def _wait_ready(endpoint: SenderEndpoint) -> None:
     pytest.fail("Sender never became ready on the isolated pseudo-terminal")
 
 
+@pytest.fixture
+def siblings() -> tuple[Path, str, str]:
+    sender_build = os.environ.get("SENTINEL_SENDER_BUILD")
+    mill_ui = os.environ.get("SENTINEL_MILL_UI")
+    mill_python = os.environ.get("SENTINEL_MILL_UI_PYTHON")
+    if sender_build is None or mill_ui is None or mill_python is None:
+        pytest.skip("Set SENTINEL_SENDER_BUILD, SENTINEL_MILL_UI and SENTINEL_MILL_UI_PYTHON")
+    return Path(sender_build).resolve(), mill_ui, mill_python
+
+
+@contextmanager
+def _simulation(build: Path, setup: SimSetup) -> Iterator[tuple[SenderEndpoint, FakeGrbl, Path]]:
+    service = build / "service/sentinel-service"
+    with TemporaryDirectory(prefix="sentinel-live-grbl-") as directory:
+        root = Path(directory)
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        grbl = FakeGrbl(master, setup)
+        worker = Thread(target=grbl.run)
+        worker.start()
+        try:
+            (root / "machine.toml").write_text(
+                f"[machine]\nid='{MACHINE_ID}'\nname='Live simulated plotter'\n"
+                f"controller='grbl'\nport='{os.ttyname(slave)}'\n"
+                f"[envelope]\nverified=true\nx_min=0\nx_max={setup.xy_max}\n"
+                f"y_min=0\ny_max={setup.xy_max}\nz_min={setup.z_min}\nz_max=0\n",
+                encoding="utf-8",
+            )
+            config = root / "service.toml"
+            config.write_text(
+                "[job]\nmachine_profile='machine.toml'\njournal_root='runs'\ncheckpoint_seconds=0\n",
+                encoding="utf-8",
+            )
+            endpoint = SenderEndpoint(build / "cli/sentinel-sender", root / "control.sock")
+            with (
+                (root / "service.log").open("wb") as log,
+                subprocess.Popen(
+                    [service, "--socket", endpoint.socket, "--config", config],
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                ) as daemon,
+            ):
+                try:
+                    _wait_ready(endpoint)
+                    yield endpoint, grbl, root
+                finally:
+                    if daemon.poll() is None:
+                        daemon.terminate()
+                        daemon.wait(timeout=5)
+        finally:
+            grbl.stop.set()
+            worker.join()
+            os.close(slave)
+            os.close(master)
+
+
+def _target_options(endpoint: SenderEndpoint) -> list[str]:
+    return [
+        "--machine-id",
+        MACHINE_ID,
+        "--sender",
+        str(endpoint.executable),
+        "--socket",
+        str(endpoint.socket),
+    ]
+
+
 @pytest.mark.parametrize("transport", ["local", "ssh"])
 def test_real_sender_submits_once_and_recovers_lost_reply(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     transport: str,
+    siblings: tuple[Path, str, str],
 ) -> None:
-    sender_build = os.environ.get("SENTINEL_SENDER_BUILD")
-    mill_ui = os.environ.get("SENTINEL_MILL_UI")
-    mill_python = os.environ.get("SENTINEL_MILL_UI_PYTHON")
-    if sender_build is None or mill_ui is None or mill_python is None:
-        pytest.skip("Set SENTINEL_SENDER_BUILD, SENTINEL_MILL_UI and SENTINEL_MILL_UI_PYTHON")
-
-    build = Path(sender_build).resolve()
+    build, mill_ui, mill_python = siblings
     sender = build / "cli/sentinel-sender"
-    service = build / "service/sentinel-service"
     source = tmp_path / "rectangle.pml.yml"
     source.write_text(PML, encoding="utf-8")
     compile_args = [
@@ -149,156 +239,203 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
     expected = [line.replace(" ", "") for line in lines]
 
     ssh = loopback_ssh(tmp_path / "ssh", monkeypatch) if transport == "ssh" else nullcontext()
-    with ssh as host, TemporaryDirectory(prefix="sentinel-live-grbl-") as directory:
-        root = Path(directory)
-        master, slave = os.openpty()
-        tty.setraw(slave)
-        grbl = FakeGrbl(master, (start_x, start_y))
-        worker = Thread(target=grbl.run)
-        worker.start()
-        try:
-            (root / "machine.toml").write_text(
-                f"[machine]\nid='{MACHINE_ID}'\nname='Live simulated plotter'\n"
-                f"controller='grbl'\nport='{os.ttyname(slave)}'\n"
-                "[envelope]\nverified=true\nx_min=0\nx_max=40\ny_min=0\ny_max=40\n"
-                "z_min=-20\nz_max=0\n",
-                encoding="utf-8",
+    with ssh as host, _simulation(build, SimSetup((start_x, start_y))) as (endpoint, grbl, root):
+        settings = endpoint.call("settings")
+        assert settings["outcome"] == "completed", settings
+        assert settings["details"]["settings"]["130"] == "400.0"
+        assert endpoint.call("home")["outcome"] == "completed"
+        assert not grbl.program
+        send_options = _target_options(endpoint)
+        reconcile_options = ["--sender", str(sender)]
+        remote_jobs = root / "remote jobs'folder"
+        if host is not None:
+            send_options.extend(["--ssh-host", host, "--remote-jobs", str(remote_jobs)])
+            reconcile_options = []
+        revision = str(first["revision"])
+        review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
+        assert _live(capsys, "send", revision, *send_options, code=1)["outcome"] == "rejected"
+        assert not grbl.program
+        assert not remote_jobs.exists()
+        result = _live(
+            capsys,
+            "send",
+            revision,
+            *send_options,
+            "--approve",
+            str(review["approval_id"]),
+        )
+        assert result["outcome"] == "completed"
+        assert result["completed_lines"] == len(expected)
+        assert grbl.program == expected
+        assert (root / "runs" / str(result["run_id"]) / "program.nc").read_bytes() == program
+        if host is not None:
+            staged = remote_jobs / str(review["approval_id"])
+            assert (staged / "program.nc").read_bytes() == program
+            assert (staged / "blueprint.svg").read_bytes() == Path(
+                str(review["blueprint"])
+            ).read_bytes()
+            assert staged.stat().st_mode & 0o777 == 0o700
+            assert (staged / "program.nc").stat().st_mode & 0o777 == 0o400
+
+        second = _live(capsys, *compile_args)
+        revision = str(second["revision"])
+        review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
+        call = SenderEndpoint.call
+
+        def lose_run_reply(self: SenderEndpoint, *arguments: str) -> dict[str, object]:
+            answer = call(self, *arguments)
+            if arguments[0] == "run":
+                raise ValueError("Injected loss after real Sender acceptance")
+            return answer
+
+        with monkeypatch.context() as patch:
+            if host is None:
+                patch.setattr(SenderEndpoint, "call", lose_run_reply)
+            else:
+                patch.setenv("SENTINEL_TEST_LOSE_RUN_REPLY", "1")
+            lost = _live(
+                capsys,
+                "send",
+                revision,
+                *send_options,
+                "--approve",
+                str(review["approval_id"]),
+                code=1,
             )
-            config = root / "service.toml"
-            config.write_text(
-                "[job]\nmachine_profile='machine.toml'\njournal_root='runs'\ncheckpoint_seconds=0\n",
-                encoding="utf-8",
+        assert lost["outcome"] == "uncertain"
+        assert lost["operation_id"] is None
+        deadline = monotonic() + 8
+        while True:
+            exit_code = main(["reconcile", revision, *reconcile_options])
+            capture = capsys.readouterr()
+            reconciled = json.loads(capture.out)
+            if exit_code != 4:
+                assert exit_code == 0, (capture.out, capture.err)
+                break
+            assert monotonic() < deadline
+            sleep(0.05)
+        assert reconciled["outcome"] == "completed"
+        assert reconciled["run_id"] != result["run_id"]
+        assert reconciled["request_id"] == lost["request_id"]
+        assert grbl.program == expected * 2
+        assert len(list((root / "runs").glob("*/program.nc"))) == 2
+        if host is not None:
+            third = _live(capsys, *compile_args)
+            revision = str(third["revision"])
+            reviewed = prepare_review(load_compile(Path(revision)), MACHINE_ID)
+            endpoint = SshSender(host, PurePosixPath(remote_jobs))
+            staged = endpoint.stage(reviewed, program, reviewed.blueprint.read_bytes())
+            tampered = Path(staged.parent / "blueprint.svg")
+            tampered.chmod(0o600)
+            tampered.write_text("<svg/>", encoding="utf-8")
+            rejected = _live(
+                capsys,
+                "send",
+                revision,
+                *send_options,
+                "--approve",
+                reviewed.approval_id,
+                code=1,
             )
-            endpoint = SenderEndpoint(sender, root / "control.sock")
-            with (
-                (root / "service.log").open("wb") as log,
-                subprocess.Popen(
-                    [service, "--socket", endpoint.socket, "--config", config],
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                ) as daemon,
-            ):
-                try:
-                    _wait_ready(endpoint)
-                    settings = endpoint.call("settings")
-                    assert settings["outcome"] == "completed", settings
-                    assert settings["details"]["settings"]["130"] == "400.0"
-                    assert endpoint.call("home")["outcome"] == "completed"
-                    assert not grbl.program
-                    send_options = [
-                        "--machine-id",
-                        MACHINE_ID,
-                        "--sender",
-                        str(sender),
-                        "--socket",
-                        str(endpoint.socket),
-                    ]
-                    reconcile_options = ["--sender", str(sender)]
-                    remote_jobs = root / "remote jobs'folder"
-                    if host is not None:
-                        send_options.extend(["--ssh-host", host, "--remote-jobs", str(remote_jobs)])
-                        reconcile_options = []
-                    revision = str(first["revision"])
-                    review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
-                    assert (
-                        _live(capsys, "send", revision, *send_options, code=1)["outcome"]
-                        == "rejected"
-                    )
-                    assert not grbl.program
-                    assert not remote_jobs.exists()
-                    result = _live(
-                        capsys,
-                        "send",
-                        revision,
-                        *send_options,
-                        "--approve",
-                        str(review["approval_id"]),
-                    )
-                    assert result["outcome"] == "completed"
-                    assert result["completed_lines"] == len(expected)
-                    assert grbl.program == expected
-                    assert (
-                        root / "runs" / str(result["run_id"]) / "program.nc"
-                    ).read_bytes() == program
-                    if host is not None:
-                        staged = remote_jobs / str(review["approval_id"])
-                        assert (staged / "program.nc").read_bytes() == program
-                        assert (staged / "blueprint.svg").read_bytes() == Path(
-                            str(review["blueprint"])
-                        ).read_bytes()
-                        assert staged.stat().st_mode & 0o777 == 0o700
-                        assert (staged / "program.nc").stat().st_mode & 0o777 == 0o400
+            assert rejected["outcome"] == "rejected"
+            assert not (Path(revision) / "submission").exists()
+            assert grbl.program == expected * 2
+            assert len(list((root / "runs").glob("*/program.nc"))) == 2
 
-                    second = _live(capsys, *compile_args)
-                    revision = str(second["revision"])
-                    review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
-                    call = SenderEndpoint.call
 
-                    def lose_run_reply(self: SenderEndpoint, *arguments: str) -> dict[str, object]:
-                        answer = call(self, *arguments)
-                        if arguments[0] == "run":
-                            raise ValueError("Injected loss after real Sender acceptance")
-                        return answer
+@pytest.mark.parametrize("transport", ["local", "ssh"])
+def test_simulated_home_then_approved_compass_rose(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    siblings: tuple[Path, str, str],
+    transport: str,
+) -> None:
+    build, mill_ui, mill_python = siblings
+    # Leave clearance for the engraved program's park at G54 X0 Y0 Z100.
+    setup = SimSetup(
+        (0.0, 0.0), xy_max=350, z_min=-150, work_zero_z=-110, work_zero_xy=5, z_travel=150
+    )
+    ssh = loopback_ssh(tmp_path / "ssh", monkeypatch) if transport == "ssh" else nullcontext()
+    with ssh as host, _simulation(build, setup) as (endpoint, grbl, root):
+        options = _target_options(endpoint)
+        if host is not None:
+            options.extend(["--ssh-host", host])
+        assert endpoint.call("status")["state"]["machine_reference"] is False
+        home = _live(capsys, "command", "home", *options)
+        assert home["outcome"] == "completed" and home["controller_state"] == "Idle"
+        assert grbl.homes == 1
+        assert not grbl.program
+        terminal_home = endpoint.call("operation", str(home["operation_id"]))
+        assert terminal_home["state_after"]["machine_reference"] is True
+        machine = terminal_home["state_after"]["position"]["machine"]
+        assert (machine["x_mm"], machine["y_mm"], machine["z_mm"]) == (0, 0, 0)
 
-                    with monkeypatch.context() as patch:
-                        if host is None:
-                            patch.setattr(SenderEndpoint, "call", lose_run_reply)
-                        else:
-                            patch.setenv("SENTINEL_TEST_LOSE_RUN_REPLY", "1")
-                        lost = _live(
-                            capsys,
-                            "send",
-                            revision,
-                            *send_options,
-                            "--approve",
-                            str(review["approval_id"]),
-                            code=1,
-                        )
-                    assert lost["outcome"] == "uncertain"
-                    assert lost["operation_id"] is None
-                    deadline = monotonic() + 8
-                    while True:
-                        exit_code = main(["reconcile", revision, *reconcile_options])
-                        capture = capsys.readouterr()
-                        reconciled = json.loads(capture.out)
-                        if exit_code != 4:
-                            assert exit_code == 0, (capture.out, capture.err)
-                            break
-                        assert monotonic() < deadline
-                        sleep(0.05)
-                    assert reconciled["outcome"] == "completed"
-                    assert reconciled["run_id"] != result["run_id"]
-                    assert reconciled["request_id"] == lost["request_id"]
-                    assert grbl.program == expected * 2
-                    assert len(list((root / "runs").glob("*/program.nc"))) == 2
-                    if host is not None:
-                        third = _live(capsys, *compile_args)
-                        revision = str(third["revision"])
-                        reviewed = prepare_review(load_compile(Path(revision)), MACHINE_ID)
-                        endpoint = SshSender(host, PurePosixPath(remote_jobs))
-                        staged = endpoint.stage(reviewed, program, reviewed.blueprint.read_bytes())
-                        tampered = Path(staged.parent / "blueprint.svg")
-                        tampered.chmod(0o600)
-                        tampered.write_text("<svg/>", encoding="utf-8")
-                        rejected = _live(
-                            capsys,
-                            "send",
-                            revision,
-                            *send_options,
-                            "--approve",
-                            reviewed.approval_id,
-                            code=1,
-                        )
-                        assert rejected["outcome"] == "rejected"
-                        assert not (Path(revision) / "submission").exists()
-                        assert grbl.program == expected * 2
-                        assert len(list((root / "runs").glob("*/program.nc"))) == 2
+        compiled = _live(
+            capsys,
+            "compile",
+            str(COMPASS_ROSE),
+            "--mill-ui",
+            mill_ui,
+            "--python",
+            mill_python,
+            "--jobs",
+            str(tmp_path / "jobs"),
+            "--machine",
+            "altmill_4x4",
+        )
+        assert compiled["mode"] == "mill"
+        programs = compiled["programs"]
+        assert isinstance(programs, list) and len(programs) == 1
+        program = Path(programs[0]).read_bytes()
+        # The real Sender strips comments and spaces before transmitting.
+        expected = [
+            re.sub(r"\s+", "", re.sub(r"\([^()]*\)|;.*", "", line))
+            for line in program.decode("ascii").splitlines()
+        ]
+        expected = [line for line in expected if line]
+        assert any(line.startswith("M3") for line in expected)
+        revision = str(compiled["revision"])
+        review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
+        send_options = (
+            options
+            if host is None
+            else [
+                *options,
+                "--remote-jobs",
+                str(root / "staged"),
+            ]
+        )
+        assert _live(capsys, "send", revision, *send_options, code=1)["outcome"] == "rejected"
+        assert not grbl.program
 
-                finally:
-                    daemon.terminate()
-                    daemon.wait(timeout=5)
-        finally:
-            grbl.stop.set()
-            worker.join()
-            os.close(slave)
-            os.close(master)
+        result = _live(
+            capsys,
+            "send",
+            revision,
+            *send_options,
+            "--approve",
+            str(review["approval_id"]),
+        )
+        assert result["outcome"] == "completed"
+        assert result["expected_lines"] == result["completed_lines"] == len(expected)
+        assert result["controller_state"] == "Idle" and result["alarm"] is None
+        assert grbl.homes == 1 and grbl.program == expected
+        assert (root / "runs" / str(result["run_id"]) / "program.nc").read_bytes() == program
+        print(
+            json.dumps(
+                {
+                    "transport": transport,
+                    "machine_id": MACHINE_ID,
+                    "home_operation": home["operation_id"],
+                    "home_outcome": home["outcome"],
+                    "compass_rose_run": result["run_id"],
+                    "outcome": result["outcome"],
+                    "expected_lines": result["expected_lines"],
+                    "completed_lines": result["completed_lines"],
+                    "controller_state": "Idle",
+                    "alarm": result["alarm"],
+                },
+                separators=(",", ":"),
+            )
+        )

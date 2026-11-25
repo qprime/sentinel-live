@@ -71,11 +71,23 @@ def _count(value: object) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def _matches_service(reply: Mapping[str, object], service_id: str) -> bool:
-    return (
+def sender_service_id(reply: Mapping[str, object]) -> str | None:
+    service_id = reply.get("service_id")
+    if (
         _count(reply.get("schema_version")) == SENDER_SCHEMA_VERSION
-        and reply.get("service_id") == service_id
-    )
+        and isinstance(service_id, str)
+        and service_id
+    ):
+        return service_id
+    return None
+
+
+def sender_failure_outcome(outcome: object) -> VerificationOutcome | None:
+    if outcome in ("rejected", "conflict"):
+        return VerificationOutcome.REJECTED
+    if outcome in ("failed", "cancelled", "stopped", "aborted", "interrupted", "unavailable"):
+        return VerificationOutcome.FAILED
+    return None
 
 
 def command_allowed(command: MachineCommand, raw: str, service_id: str) -> bool:
@@ -85,12 +97,19 @@ def command_allowed(command: MachineCommand, raw: str, service_id: str) -> bool:
         return False
     state = _object(reply.get("state"))
     controller = _object(state.get("controller"))
+    controller_state = controller.get("state")
+    connection = state.get("connection")
+    alarm_readable = (
+        controller_state == "Alarm"
+        and connection == "suspended"
+        and state.get("connection_reason") == "controller alarm"
+    )
     return (
-        _matches_service(reply, service_id)
+        sender_service_id(reply) == service_id
         and reply.get("outcome") == "completed"
-        and state.get("connection") == "ready"
+        and (connection == "ready" or alarm_readable)
         and controller.get("fresh") is True
-        and controller.get("state") in command.allowed_from
+        and controller_state in command.allowed_from
     )
 
 
@@ -100,7 +119,7 @@ def _terminal_check(reply: Mapping[str, object], report: Verification) -> Verifi
     operation_id = reply.get("operation_id")
     run_id = reply.get("run_id")
     if (
-        not _matches_service(reply, identity.service_id)
+        sender_service_id(reply) != identity.service_id
         or (operation_id is not None and operation_id != identity.operation_id)
         or (run_id is not None and run_id != identity.run_id)
     ):
@@ -108,10 +127,9 @@ def _terminal_check(reply: Mapping[str, object], report: Verification) -> Verifi
 
     message = reply.get("reason")
     reason = message if isinstance(message, str) and message else f"Sender outcome: {outcome}"
-    if outcome in ("rejected", "conflict"):
-        return replace(report, outcome=VerificationOutcome.REJECTED, diagnostic=reason)
-    if outcome in ("failed", "cancelled", "stopped", "aborted", "interrupted", "unavailable"):
-        return replace(report, outcome=VerificationOutcome.FAILED, diagnostic=reason)
+    failure = sender_failure_outcome(outcome)
+    if failure is not None:
+        return replace(report, outcome=failure, diagnostic=reason)
     if operation_id != identity.operation_id or run_id != identity.run_id:
         return replace(report, diagnostic="Reply lacks the expected operation or run identity")
     if outcome == "accepted":

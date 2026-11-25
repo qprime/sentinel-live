@@ -16,10 +16,11 @@ from sentinel_live.approval import PartApproval, approval_matches
 from sentinel_live.compile import CompileResult
 from sentinel_live.ssh_sender import SshSender
 from sentinel_live.verify import (
-    SENDER_SCHEMA_VERSION,
     OperationIdentity,
     Verification,
     VerificationOutcome,
+    sender_failure_outcome,
+    sender_service_id,
     verify_part,
 )
 
@@ -29,8 +30,6 @@ _IPC_TIMEOUT_SECONDS = 5
 _SSH_IPC_TIMEOUT_SECONDS = 12
 _POLL_SECONDS = 0.2
 _MAX_EVENT_PAGES = 8
-_REJECTED = ("rejected", "conflict")
-_FAILED = ("failed", "cancelled", "stopped", "aborted", "interrupted", "unavailable")
 logger = logging.getLogger(__name__)
 
 
@@ -126,19 +125,13 @@ def _count(value: object) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def _service_id(reply: dict[str, object]) -> str | None:
-    if _count(reply.get("schema_version")) == SENDER_SCHEMA_VERSION:
-        return _text(reply.get("service_id"))
-    return None
-
-
 def _reason(reply: dict[str, object], default: str) -> str:
     return _text(reply.get("reason")) or default
 
 
 def _ready_service(endpoint: SenderEndpoint, machine_id: str) -> str:
     status = endpoint.call("status")
-    service_id = _service_id(status)
+    service_id = sender_service_id(status)
     state = _object(status.get("state"))
     controller = _object(state.get("controller"))
     if service_id is None or status.get("outcome") != "completed":
@@ -161,7 +154,11 @@ def _prepare_attempt(endpoint: SenderEndpoint, approval: PartApproval) -> Attemp
     service_id = _ready_service(endpoint, review.machine_id)
     before = endpoint.call("events", "--after", "0")
     cursor = _count(before.get("current_sequence"))
-    if _service_id(before) != service_id or before.get("outcome") != "completed" or cursor is None:
+    if (
+        sender_service_id(before) != service_id
+        or before.get("outcome") != "completed"
+        or cursor is None
+    ):
         raise ValueError("Sender event cursor was unavailable or the service changed")
     return Attempt(
         review.approval_id,
@@ -260,21 +257,18 @@ def _stage(revision: Path, program: bytes, attempt: Attempt) -> Path:
 def _verify_reply(
     attempt: Attempt, reply: dict[str, object], expected: OperationIdentity | None = None
 ) -> Submission:
-    if _service_id(reply) != attempt.service_id:
+    if sender_service_id(reply) != attempt.service_id:
         return Submission(VerificationOutcome.UNCERTAIN, "Sender service identity changed", attempt)
     operation = _text(reply.get("operation_id"))
     if operation is None and expected is None and reply.get("request_id") is None:
-        outcome = reply.get("outcome")
-        if outcome in _REJECTED:
-            return Submission(
-                VerificationOutcome.REJECTED, _reason(reply, "Sender rejected the job"), attempt
+        failure = sender_failure_outcome(reply.get("outcome"))
+        if failure is not None:
+            default = (
+                "Sender rejected the job"
+                if failure is VerificationOutcome.REJECTED
+                else "Sender could not start the job"
             )
-        if outcome in _FAILED:
-            return Submission(
-                VerificationOutcome.FAILED,
-                _reason(reply, "Sender could not start the job"),
-                attempt,
-            )
+            return Submission(failure, _reason(reply, default), attempt)
     if (
         operation is None
         or reply.get("run_id") != operation
@@ -397,7 +391,7 @@ def _find_receipt(endpoint: SenderEndpoint, attempt: Attempt) -> dict[str, objec
     cursor = attempt.event_cursor
     for _ in range(_MAX_EVENT_PAGES):
         reply = endpoint.call("events", "--after", str(cursor))
-        if _service_id(reply) != attempt.service_id or reply.get("gap") is not False:
+        if sender_service_id(reply) != attempt.service_id or reply.get("gap") is not False:
             raise ValueError(
                 "Sender restarted or its event history expired; inspect the run journal"
             )

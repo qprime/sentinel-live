@@ -81,16 +81,17 @@ with a fresh Unix socket and a fake GRBL controller on a pseudo-terminal.
 It exercises read-only settings, one approved rectangle, a decline, and
 reconciliation after a lost submission reply. The SSH case adds temporary
 OpenSSH keys and a loopback SSH server, checks both files on the Sender
-host, and drops the SSH reply after an accepted submission. To run both
-cases with locally built
-Sender binaries and an installed mill_ui checkout:
+host, and drops the SSH reply after an accepted submission. The compass rose
+case runs Live homing and one explicitly approved engraving against the same
+simulated controller, both locally and over OpenSSH. Use locally built Sender binaries and an installed
+mill_ui checkout. The engraving case uses mill_ui's native CAM build.
 
 ```sh
 export SENTINEL_SENDER_BUILD="$HOME/Code/SentinelSender/build/dev"
 export SENTINEL_MILL_UI="$HOME/Code/mill_ui"
 export SENTINEL_MILL_UI_PYTHON="$SENTINEL_MILL_UI/.venv/bin/python"
 export SENTINEL_TEST_SSHD=/usr/sbin/sshd
-python -m pytest tests/test_sender_integration.py
+python -m pytest -rP tests/test_sender_integration.py
 ```
 
 | Ticket | First checks |
@@ -99,6 +100,7 @@ python -m pytest tests/test_sender_integration.py
 | [#6 Verify](https://github.com/qprime/sentinel-live/issues/6) | A comment plus one sendable command expects one line. Accepted, delayed `Idle`, mismatched count, stale state, alarms, and malformed or interrupted replies never become verified completions. A rejected command remains rejected. |
 | [#7 Approve and send](https://github.com/qprime/sentinel-live/issues/7) | Decline, stale approval, changed bytes, wrong target, or an unsafe preflight produces zero `run` calls. One valid approval produces one call. A lost reply preserves uncertainty and generates zero automatic resubmissions. |
 | [#8 First plot](https://github.com/qprime/sentinel-live/issues/8) | After mill_ui #254, compile and review the rectangle at its intended scale and verify the zero-Z, spindle-off program in simulation. Verify the visible rectangle and fixed tip height on the Genmitsu under explicit operator authorization. |
+| [#9 Direct command and part](https://github.com/qprime/sentinel-live/issues/9) | Reject unknown commands and missing, stale, or disallowed state before dispatch. Verify simulated homing, then a reviewed and approved compass rose, with Sender's terminal evidence for both. |
 
 ## Evidence and review
 

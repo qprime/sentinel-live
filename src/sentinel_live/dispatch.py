@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, replace
+from math import isfinite
+from time import monotonic, sleep
+from uuid import uuid4
+
+from sentinel_live.commands import MachineCommand
+from sentinel_live.submit import SenderEndpoint
+from sentinel_live.verify import (
+    OperationIdentity,
+    Verification,
+    VerificationOutcome,
+    command_allowed,
+    sender_failure_outcome,
+    sender_service_id,
+    verify_command,
+)
+
+_POLL_SECONDS = 0.2
+
+
+@dataclass(frozen=True)
+class DispatchResult:
+    command: str
+    machine_id: str
+    outcome: VerificationOutcome = VerificationOutcome.REJECTED
+    service_id: str | None = None
+    request_id: str | None = None
+    verification: Verification | None = None
+    diagnostic: str = ""
+
+    def fields(self) -> dict[str, str | int | None]:
+        verification = self.verification
+        return {
+            "step": "command",
+            "command": self.command,
+            "machine_id": self.machine_id,
+            "outcome": self.outcome,
+            "service_id": self.service_id,
+            "request_id": self.request_id,
+            "operation_id": verification.identity.operation_id if verification else None,
+            "controller_state": verification.controller_state if verification else None,
+            "alarm": verification.alarm if verification else None,
+        }
+
+
+def _observe(
+    result: DispatchResult, command: MachineCommand, reply: dict[str, object]
+) -> DispatchResult:
+    service_id = sender_service_id(reply)
+    if service_id is None or service_id != result.service_id:
+        return replace(
+            result,
+            outcome=VerificationOutcome.UNCERTAIN,
+            diagnostic="Sender reply came from a different service instance",
+        )
+
+    operation = reply.get("operation_id")
+    if operation is None and result.verification is None and reply.get("request_id") is None:
+        failure = sender_failure_outcome(reply.get("outcome"))
+        if failure is not None:
+            return replace(
+                result,
+                outcome=failure,
+                diagnostic=str(reply.get("reason") or "Sender refused the command"),
+            )
+
+    run_id = reply.get("run_id")
+    if (
+        not isinstance(operation, str)
+        or not operation
+        or (run_id is not None and (not isinstance(run_id, str) or not run_id))
+        or reply.get("request_id") != result.request_id
+        or reply.get("command") != command.name
+    ):
+        return replace(
+            result,
+            outcome=VerificationOutcome.UNCERTAIN,
+            diagnostic="Sender reply did not identify the requested command",
+        )
+    identity = OperationIdentity(service_id, operation, run_id)
+    if result.verification is not None and result.verification.identity != identity:
+        return replace(
+            result,
+            outcome=VerificationOutcome.UNCERTAIN,
+            diagnostic="Sender operation identity changed while checking the result",
+        )
+    verified = verify_command(json.dumps(reply), identity, command)
+    return replace(
+        result, outcome=verified.outcome, verification=verified, diagnostic=verified.diagnostic
+    )
+
+
+def dispatch_command(
+    command: MachineCommand, endpoint: SenderEndpoint, machine_id: str, *, wait_seconds: float
+) -> DispatchResult:
+    result = DispatchResult(command.name, machine_id)
+    if not isfinite(wait_seconds) or wait_seconds < 0:
+        return replace(result, diagnostic="Wait duration must be finite and nonnegative")
+    try:
+        status = endpoint.call("status")
+    except (OSError, ValueError) as error:
+        return replace(result, diagnostic=str(error))
+    service_id = sender_service_id(status)
+    state = status.get("state")
+    if service_id is None or not isinstance(state, dict):
+        return replace(result, diagnostic="Sender status is missing or unverified")
+    if state.get("machine_id") != machine_id:
+        return replace(result, diagnostic="Sender machine ID does not match the requested target")
+    if not command_allowed(command, json.dumps(status), service_id):
+        return replace(result, diagnostic="Sender status is stale, unavailable, or disallowed")
+
+    # The request ID correlates one explicit invocation with its Sender evidence.
+    request_id = uuid4().hex
+    result = replace(
+        result, service_id=service_id, request_id=request_id, outcome=VerificationOutcome.UNCERTAIN
+    )
+    try:
+        reply = endpoint.call(
+            command.name, "--submit", "--service-id", service_id, "--request-id", request_id
+        )
+        result = _observe(result, command, reply)
+        if result.outcome is not VerificationOutcome.PENDING or wait_seconds == 0:
+            return result
+        assert result.verification is not None
+        operation_id = result.verification.identity.operation_id
+        deadline = monotonic() + wait_seconds
+        while monotonic() < deadline:
+            reply = endpoint.call("operation", operation_id)
+            result = _observe(result, command, reply)
+            if result.outcome is not VerificationOutcome.PENDING:
+                return result
+            sleep(min(_POLL_SECONDS, max(0, deadline - monotonic())))
+    except (OSError, ValueError, KeyboardInterrupt) as error:
+        return replace(
+            result,
+            outcome=VerificationOutcome.UNCERTAIN,
+            diagnostic=str(error) or "Interrupted after command dispatch",
+        )
+    return replace(
+        result,
+        outcome=VerificationOutcome.UNCERTAIN,
+        diagnostic="Wait ended before Sender confirmed command completion",
+    )
