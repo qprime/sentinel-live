@@ -8,12 +8,13 @@ from hashlib import sha256
 from math import isfinite
 from os import O_RDONLY, close, fsync
 from os import open as open_fd
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic, sleep
 
 from sentinel_live.approval import PartApproval, approval_matches
 from sentinel_live.compile import CompileResult
+from sentinel_live.ssh_sender import SshSender
 from sentinel_live.verify import (
     SENDER_SCHEMA_VERSION,
     OperationIdentity,
@@ -25,6 +26,7 @@ from sentinel_live.verify import (
 _RECEIPT = "receipt.json"
 _TERMINAL = "terminal.json"
 _IPC_TIMEOUT_SECONDS = 5
+_SSH_IPC_TIMEOUT_SECONDS = 12
 _POLL_SECONDS = 0.2
 _MAX_EVENT_PAGES = 8
 _REJECTED = ("rejected", "conflict")
@@ -36,19 +38,29 @@ logger = logging.getLogger(__name__)
 class SenderEndpoint:
     executable: Path
     socket: Path
+    ssh: SshSender | None = None
 
     def call(self, *arguments: str) -> dict[str, object]:
+        command = [str(self.executable), "--socket", str(self.socket), "--json", *arguments]
+        timeout = _IPC_TIMEOUT_SECONDS
+        if self.ssh is not None:
+            command = self.ssh.command(command)
+            timeout = _SSH_IPC_TIMEOUT_SECONDS
         try:
             process = subprocess.run(
-                [str(self.executable), "--socket", str(self.socket), "--json", *arguments],
+                command,
+                stdin=subprocess.DEVNULL,
                 check=False,
                 capture_output=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=_IPC_TIMEOUT_SECONDS,
+                timeout=timeout,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise ValueError(f"Sender {arguments[0]}: {error}") from error
+        if self.ssh is not None and process.returncode == 255:
+            detail = process.stderr.strip() or "SSH connection was lost"
+            raise ValueError(f"Sender {arguments[0]} over SSH to {self.ssh.host}: {detail}")
         if process.stderr.strip():
             logger.warning("%s", process.stderr.rstrip())
         try:
@@ -65,6 +77,9 @@ class Attempt:
     socket: str
     program_sha256: str
     event_cursor: int
+    ssh_host: str | None = None
+    sender_executable: str | None = None
+    remote_program: str | None = None
 
 
 @dataclass(frozen=True)
@@ -121,15 +136,14 @@ def _reason(reply: dict[str, object], default: str) -> str:
     return _text(reply.get("reason")) or default
 
 
-def _prepare_attempt(endpoint: SenderEndpoint, approval: PartApproval) -> Attempt:
-    review = approval.reviewed_part
+def _ready_service(endpoint: SenderEndpoint, machine_id: str) -> str:
     status = endpoint.call("status")
     service_id = _service_id(status)
     state = _object(status.get("state"))
     controller = _object(state.get("controller"))
     if service_id is None or status.get("outcome") != "completed":
         raise ValueError("Sender status did not identify a live service")
-    if state.get("machine_id") != review.machine_id:
+    if state.get("machine_id") != machine_id:
         raise ValueError("Sender machine ID does not match the approved target")
     if (
         state.get("connection") != "ready"
@@ -139,6 +153,12 @@ def _prepare_attempt(endpoint: SenderEndpoint, approval: PartApproval) -> Attemp
         or state["alarm"] is not None
     ):
         raise ValueError("Submission requires a ready Sender with fresh Idle and no alarm")
+    return service_id
+
+
+def _prepare_attempt(endpoint: SenderEndpoint, approval: PartApproval) -> Attempt:
+    review = approval.reviewed_part
+    service_id = _ready_service(endpoint, review.machine_id)
     before = endpoint.call("events", "--after", "0")
     cursor = _count(before.get("current_sequence"))
     if _service_id(before) != service_id or before.get("outcome") != "completed" or cursor is None:
@@ -150,6 +170,8 @@ def _prepare_attempt(endpoint: SenderEndpoint, approval: PartApproval) -> Attemp
         str(endpoint.socket),
         review.program_sha256,
         cursor,
+        ssh_host=endpoint.ssh.host if endpoint.ssh is not None else None,
+        sender_executable=str(endpoint.executable) if endpoint.ssh is not None else None,
     )
 
 
@@ -187,7 +209,20 @@ def _read_attempt(directory: Path) -> Attempt:
         raise ValueError("Submission record is incomplete")
     if not Path(socket).is_absolute():
         raise ValueError("Submission record does not name an absolute Sender socket path")
-    return Attempt(request, service, machine, socket, digest, cursor)
+    host = _text(record.get("ssh_host"))
+    sender = _text(record.get("sender_executable"))
+    remote_program = _text(record.get("remote_program"))
+    if (host is None and (sender is not None or remote_program is not None)) or (
+        host is not None
+        and (
+            sender is None
+            or remote_program is None
+            or not PurePosixPath(sender).is_absolute()
+            or not PurePosixPath(remote_program).is_absolute()
+        )
+    ):
+        raise ValueError("The remote submission record does not identify the Sender host and file")
+    return Attempt(request, service, machine, socket, digest, cursor, host, sender, remote_program)
 
 
 def _sync_directory(path: Path) -> None:
@@ -301,9 +336,17 @@ def send_part(
         program = review.program.read_bytes()
         if sha256(program).hexdigest() != review.program_sha256:
             raise ValueError("Program changed after review; compile and review it again")
+        remote_program = None
+        original_service = None
+        if endpoint.ssh is not None:
+            original_service = _ready_service(endpoint, review.machine_id)
+            remote_program = str(endpoint.ssh.stage(review, program, review.blueprint.read_bytes()))
         attempt = _prepare_attempt(endpoint, approval)
+        if original_service is not None and attempt.service_id != original_service:
+            raise ValueError("Sender restarted during transfer; check readiness before sending")
         if not approval_matches(approval, result, review.machine_id):
-            raise ValueError("An artifact changed before staging; compile and review it again")
+            raise ValueError("An artifact changed before submission; compile and review it again")
+        attempt = replace(attempt, remote_program=remote_program)
         staged = _stage(review.revision, program, attempt)
     except (OSError, ValueError) as error:
         return Submission(VerificationOutcome.REJECTED, str(error))
@@ -313,7 +356,7 @@ def send_part(
     try:
         reply = endpoint.call(
             "run",
-            str(staged),
+            attempt.remote_program or str(staged),
             "--submit",
             "--service-id",
             attempt.service_id,
@@ -376,14 +419,21 @@ def _find_receipt(endpoint: SenderEndpoint, attempt: Attempt) -> dict[str, objec
     )
 
 
-def reconcile_part(revision: Path, executable: Path) -> Submission:
+def reconcile_part(revision: Path, executable: Path | None = None) -> Submission:
     directory = _attempt_dir(revision)
     try:
         attempt = _read_attempt(directory)
     except (OSError, ValueError, RecursionError) as error:
         return Submission(VerificationOutcome.UNCERTAIN, f"Cannot read submission record: {error}")
-    endpoint = SenderEndpoint(executable, Path(attempt.socket))
     try:
+        if attempt.ssh_host is None:
+            endpoint = SenderEndpoint(executable or Path("sentinel-sender"), Path(attempt.socket))
+        else:
+            assert attempt.sender_executable is not None
+            recorded = Path(attempt.sender_executable)
+            if executable is not None and executable != recorded:
+                raise ValueError("Use the Sender executable recorded for this SSH submission")
+            endpoint = SenderEndpoint(recorded, Path(attempt.socket), SshSender(attempt.ssh_host))
         terminal = directory / _TERMINAL
         if terminal.exists():
             return _verify_reply(attempt, _read_object(terminal.read_text(encoding="utf-8")))

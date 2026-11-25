@@ -1,6 +1,6 @@
 # First plot integration contract
 
-This contract describes the first-delivery interfaces for [issue #4](https://github.com/qprime/sentinel-live/issues/4). [Issue #7](https://github.com/qprime/sentinel-live/issues/7) implements review and submission with Live and Sender on the same host. The workstation-to-Pi deployment remains a proposal for the hardware trial.
+This contract describes the first-delivery interfaces for [issue #4](https://github.com/qprime/sentinel-live/issues/4). Live runs on Skytech or another Linux workstation. The Genmitsu's Sender CLI and service stay on `cncpi`. [Issue #7](https://github.com/qprime/sentinel-live/issues/7) provides the same-host submission path used by simulation.
 
 ## Compile and artifact handoff
 
@@ -26,10 +26,32 @@ Confirm the physical target at review and verify the preview's G54 start on the 
 
 1. `compile` records the output in its private revision directory and returns the revision path. `review REVISION --machine-id ID` returns the SVG, program, mode, target, and an approval ID binding the revision and both artifact digests. Show the operator the SVG and the target and mode for that revision.
 2. On an affirmative operator decision, pass that ID to `send REVISION --machine-id ID --approve APPROVAL_ID --socket PATH`. Send rechecks the compile record and both files. Changed artifacts, an approval ID from a different revision, an absent approval, a failed compile, or multiple programs prevent submission. A registry compile binds the physical machine ID and the planning profile digest.
-3. Live runs on the Sender host under the account that can access the selected local Unix socket. It checks the Sender machine ID and requires a ready connection with fresh `Idle` and no alarm. Sender separately checks admission and the program against its installed machine and coordinate evidence. The read-only settings command reports firmware configuration and can help check bench setup.
-4. Live copies the verified program bytes into a private, per-revision submission directory and persists the request ID, program digest, service ID, socket and event cursor before invoking `sentinel-sender run FILE --submit --json`. The request is bound to the observed service ID. Sender stages and hashes the file it opens. Each revision records at most one submission attempt, including across concurrent calls.
-5. Live retains the initial receipt and checks `operation ID` for the terminal result. A lost reply or wait timeout leaves the result uncertain. `reconcile REVISION` uses the stored receipt or searches Sender's events by request ID, then queries the operation. When the service restarts or its events are no longer available, use the retained submission record and Sender journal to investigate. Reconciliation issues only read operations.
-6. The proposed split for the hardware trial compiles and reviews on the workstation and transfers the reviewed job to the Pi under the Sender account. Verify the staged digest on the Pi before dispatch if that topology is selected. [Issue #4](https://github.com/qprime/sentinel-live/issues/4) tracks the hardware setup decision.
+3. For the Genmitsu, Live reaches the Pi through `--ssh-host cncpi` and uses
+   the service account `squinlan` with `/run/sentinel-sender/control.sock`.
+   Configure noninteractive OpenSSH and trust the Pi's host key before use.
+   Live requires strict host key checking. It calls the installed binary
+   at `/opt/sentinel-sender/current/bin/sentinel-sender` with the explicit
+   socket. Use co-located Sender for local simulation by omitting the SSH
+   option.
+4. Live confirms the target ID and a ready connection with fresh `Idle` and
+   no alarm. On the Pi, a Python standard-library receiver checks the
+   approval ID and both digests, then stages the approved bytes in an
+   account-owned directory. The default is
+   `~/.local/state/sentinel-live/staged/<approval_id>/` on the Pi.
+   `--remote-jobs` selects a different absolute private root. The Pi only
+   needs Python 3.11 or later for staging and its existing Sender installation.
+5. Live checks readiness and service identity again after transfer. It saves
+   the request ID, program digest, host, socket, staged path, service ID,
+   and event cursor on Skytech before invoking
+   `sentinel-sender run FILE --submit --json` on the Pi. Sender checks
+   its own admission, coordinates, and bounds. It journals the staged file
+   it uses. Each revision records at most one submission attempt.
+6. Live retains the initial receipt and checks `operation ID` for the terminal
+   result. A lost SSH reply or wait timeout leaves the outcome uncertain.
+   `reconcile REVISION` reconnects to the recorded Sender host and uses the
+   receipt or event history to identify the original request. After a service
+   restart or event expiry, use the saved request and Sender journal to
+   investigate. Reconciliation issues only read operations.
 
 The [Sender command contract](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/docs/contracts/commands.md) documents the Pi path, service identity, and waiting CLI behavior. The [journal contract](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/docs/contracts/journal.md) documents the staged program hash and counts.
 
@@ -57,13 +79,17 @@ Example Live verification lines for a one-block simulated program, derived from 
 The Live process test uses the real mill_ui, Sender CLI and Sender service
 with a fresh Unix socket and a fake GRBL controller on a pseudo-terminal.
 It exercises read-only settings, one approved rectangle, a decline, and
-reconciliation after a lost submission reply. To run it with locally built
+reconciliation after a lost submission reply. The SSH case adds temporary
+OpenSSH keys and a loopback SSH server, checks both files on the Sender
+host, and drops the SSH reply after an accepted submission. To run both
+cases with locally built
 Sender binaries and an installed mill_ui checkout:
 
 ```sh
 export SENTINEL_SENDER_BUILD="$HOME/Code/SentinelSender/build/dev"
 export SENTINEL_MILL_UI="$HOME/Code/mill_ui"
 export SENTINEL_MILL_UI_PYTHON="$SENTINEL_MILL_UI/.venv/bin/python"
+export SENTINEL_TEST_SSHD=/usr/sbin/sshd
 python -m pytest tests/test_sender_integration.py
 ```
 
@@ -79,4 +105,4 @@ python -m pytest tests/test_sender_integration.py
 - Sender `d0e837c`. Eight existing focused tests passed on macOS using the simulated controller. They cover fresh Idle after the final acknowledgement, durable completion, controller errors, CLI output, restart and deduplication, and a bounded jog. The process cases need permission to bind a local Unix socket. See the [process tests](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/tests/service_process_test.cpp) and [job integration tests](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/tests/job_controller_test.cpp).
 - mill_ui `979a76f`. Five focused CLI tests passed through the repository test wrapper. Also ran the real CLI with the shipped machine configuration and PML inputs from the [CLI tests](https://github.com/qprime/mill_ui/blob/979a76f4f1cb341253ae5791076d0e036e53f209/tests/test_cli_integration.py). The valid profile exited `0` and wrote `profile-9.53mm.nc` and `part.pml.svg`. An out-of-bounds profile and a missing roundover tool each exited `3` and wrote the SVG, metrics, and machining summary with zero `.nc` outputs. All three runs had empty stdout. These captures establish the existing compile boundary. The fixed-Z compile is tracked in mill_ui #254.
 
-The first hardware trial still needs the operating topology and the supervised rectangle evidence from [#8](https://github.com/qprime/sentinel-live/issues/8).
+The supervised Genmitsu plot and its controller setup evidence are tracked in [#8](https://github.com/qprime/sentinel-live/issues/8).

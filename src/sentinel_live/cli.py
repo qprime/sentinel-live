@@ -4,7 +4,7 @@ import argparse
 import json
 import logging
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from sentinel_live.approval import confirm_review, prepare_review
 from sentinel_live.commands import load_commands
@@ -14,6 +14,7 @@ from sentinel_live.machine_registry import MachineSelection
 from sentinel_live.modes import PartMode
 from sentinel_live.revision import load_compile, record_compile
 from sentinel_live.shop import Bounds, read_setup
+from sentinel_live.ssh_sender import SshSender
 from sentinel_live.submit import SenderEndpoint, Submission, reconcile_part, send_part
 from sentinel_live.verify import (
     OperationIdentity,
@@ -25,6 +26,7 @@ from sentinel_live.verify import (
 )
 
 logger = logging.getLogger(__name__)
+_DEFAULT_REMOTE_SENDER = Path("/opt/sentinel-sender/current/bin/sentinel-sender")
 
 
 def _compile(args: argparse.Namespace) -> int:
@@ -123,9 +125,19 @@ def _send(args: argparse.Namespace) -> int:
         result = load_compile(revision)
         review = prepare_review(result, args.machine_id)
         approval = confirm_review(review, approved=args.approve == review.approval_id)
-        endpoint = SenderEndpoint(
-            _sender_executable(args.sender), args.socket.expanduser().absolute()
-        )
+        if args.ssh_host is None:
+            if args.remote_jobs is not None:
+                raise ValueError("--remote-jobs requires --ssh-host")
+            endpoint = SenderEndpoint(
+                _sender_executable(args.sender), args.socket.expanduser().absolute()
+            )
+        else:
+            sender = args.sender or _DEFAULT_REMOTE_SENDER
+            if not args.socket.is_absolute() or not sender.is_absolute():
+                raise ValueError("The SSH Sender executable and socket paths must be absolute")
+            endpoint = SenderEndpoint(
+                sender, args.socket, SshSender(args.ssh_host, args.remote_jobs)
+            )
         report = send_part(result, approval, endpoint, wait_seconds=args.wait_seconds)
     except (OSError, ValueError, RecursionError) as error:
         report = Submission(VerificationOutcome.REJECTED, str(error))
@@ -134,7 +146,7 @@ def _send(args: argparse.Namespace) -> int:
 
 def _reconcile(args: argparse.Namespace) -> int:
     revision = args.revision.resolve()
-    report = reconcile_part(revision, _sender_executable(args.sender))
+    report = reconcile_part(revision, _sender_executable(args.sender) if args.sender else None)
     return _submission_result("reconcile", revision, report)
 
 
@@ -205,6 +217,10 @@ def _parser() -> argparse.ArgumentParser:
     send_parser.add_argument("--machine-id", required=True)
     send_parser.add_argument("--approve", metavar="APPROVAL_ID")
     send_parser.add_argument("--socket", type=Path, required=True)
+    send_parser.add_argument("--ssh-host", help="Sender host or alias from OpenSSH configuration")
+    send_parser.add_argument(
+        "--remote-jobs", type=PurePosixPath, help="Private staging root on the Sender host"
+    )
     send_parser.add_argument("--sender", type=Path)
     send_parser.add_argument("--wait-seconds", type=float, default=30)
     send_parser.set_defaults(handler=_send)

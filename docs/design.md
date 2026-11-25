@@ -34,7 +34,7 @@ Every system running live has mill_ui present and runnable.
 
 ## How Live sits against SentinelSender
 
-SentinelSender owns streaming, hold and resume, checkpoint recovery, and controller state. Live calls the `sentinel-sender` CLI as a subprocess and reads its result. The CLI talks to the Sender service, and the path for `run` must be available on the Pi hosting that service. See the [SentinelSender command contract](https://github.com/qprime/SentinelSender/blob/main/docs/contracts/commands.md).
+SentinelSender owns streaming, hold and resume, checkpoint recovery, and controller state. Live runs on a Linux workstation and calls `sentinel-sender` over SSH for the Genmitsu. The Pi CLI talks to the Sender service through a private local socket. Live stages and verifies the approved program and blueprint on the Pi before dispatch. Simulation can use the same SSH boundary or a co-located Sender. See the [SentinelSender command contract](https://github.com/qprime/SentinelSender/blob/main/docs/contracts/commands.md).
 
 ## The pipeline, front to back
 

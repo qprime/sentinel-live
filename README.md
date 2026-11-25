@@ -44,21 +44,25 @@ Use the `revision` from a successful `compile` result. Review the SVG at the
 reported `blueprint` path and confirm the target machine and mode. Supply the
 reported `approval_id` only after the operator approves that exact revision.
 
+Run Live on Skytech or another Linux workstation. For the Genmitsu lab setup,
+use the `cncpi` OpenSSH alias and the Pi's private Sender socket.
+
 ```sh
-sentinel-live review "$REVISION" --machine-id "$MACHINE_ID"
-sentinel-live send "$REVISION" --machine-id "$MACHINE_ID" \
-  --approve "$APPROVAL_ID" --socket "$SENDER_SOCKET"
+sentinel-live review "$REVISION" --machine-id genmitsu-4040
+sentinel-live send "$REVISION" --machine-id genmitsu-4040 \
+  --approve "$APPROVAL_ID" --ssh-host cncpi --socket /run/sentinel-sender/control.sock
 sentinel-live reconcile "$REVISION"
 ```
 
-`send` can start machine motion. Run it on the Sender host under the account
-that can access the explicitly selected socket. Use `--sender` if the CLI is
-outside `PATH`. The fixed-Z setup and controller prerequisites are in the
-[first plot contract](docs/contracts/first-plot.md#approval-and-submission).
+`send` can start machine motion. The Pi checks the transferred program and
+blueprint against the approved digests before Live can dispatch. Use `--sender`
+to specify a different absolute Sender executable on the Pi. For a co-located
+simulator, omit `--ssh-host` and use its local socket. The
+[first plot contract](docs/contracts/first-plot.md#approval-and-submission)
+covers setup, host trust, and staging.
 
-A submission result includes the Sender IDs and confirmed line counts when
-available. Use `reconcile` after an interrupted or uncertain result. It only
-reads evidence from the original submission. `--wait-seconds 0` returns the
+Use `reconcile` after an interrupted or uncertain result. It reads evidence
+from the original Sender host and submission. `--wait-seconds 0` returns the
 initial receipt immediately and allows the caller to check the result later.
 
 ## Development

@@ -6,15 +6,20 @@ import re
 import select
 import subprocess
 import tty
-from pathlib import Path
+from contextlib import nullcontext
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic, sleep
 
 import pytest
 
+from sentinel_live.approval import prepare_review
 from sentinel_live.cli import main
+from sentinel_live.revision import load_compile
+from sentinel_live.ssh_sender import SshSender
 from sentinel_live.submit import SenderEndpoint
+from ssh_fixture import loopback_ssh
 
 PML = """
 Sheet: {width: 40mm, height: 40mm, thickness: 10mm, margin: 1mm}
@@ -103,8 +108,12 @@ def _wait_ready(endpoint: SenderEndpoint) -> None:
     pytest.fail("Sender never became ready on the isolated pseudo-terminal")
 
 
+@pytest.mark.parametrize("transport", ["local", "ssh"])
 def test_real_sender_submits_once_and_recovers_lost_reply(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    transport: str,
 ) -> None:
     sender_build = os.environ.get("SENTINEL_SENDER_BUILD")
     mill_ui = os.environ.get("SENTINEL_MILL_UI")
@@ -139,7 +148,8 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
     start_x, start_y = map(float, (word[1:] for word in start.split()[1:]))
     expected = [line.replace(" ", "") for line in lines]
 
-    with TemporaryDirectory(prefix="sentinel-live-grbl-") as directory:
+    ssh = loopback_ssh(tmp_path / "ssh", monkeypatch) if transport == "ssh" else nullcontext()
+    with ssh as host, TemporaryDirectory(prefix="sentinel-live-grbl-") as directory:
         root = Path(directory)
         master, slave = os.openpty()
         tty.setraw(slave)
@@ -183,6 +193,11 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
                         "--socket",
                         str(endpoint.socket),
                     ]
+                    reconcile_options = ["--sender", str(sender)]
+                    remote_jobs = root / "remote jobs'folder"
+                    if host is not None:
+                        send_options.extend(["--ssh-host", host, "--remote-jobs", str(remote_jobs)])
+                        reconcile_options = []
                     revision = str(first["revision"])
                     review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
                     assert (
@@ -190,6 +205,7 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
                         == "rejected"
                     )
                     assert not grbl.program
+                    assert not remote_jobs.exists()
                     result = _live(
                         capsys,
                         "send",
@@ -204,6 +220,14 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
                     assert (
                         root / "runs" / str(result["run_id"]) / "program.nc"
                     ).read_bytes() == program
+                    if host is not None:
+                        staged = remote_jobs / str(review["approval_id"])
+                        assert (staged / "program.nc").read_bytes() == program
+                        assert (staged / "blueprint.svg").read_bytes() == Path(
+                            str(review["blueprint"])
+                        ).read_bytes()
+                        assert staged.stat().st_mode & 0o777 == 0o700
+                        assert (staged / "program.nc").stat().st_mode & 0o777 == 0o400
 
                     second = _live(capsys, *compile_args)
                     revision = str(second["revision"])
@@ -217,7 +241,10 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
                         return answer
 
                     with monkeypatch.context() as patch:
-                        patch.setattr(SenderEndpoint, "call", lose_run_reply)
+                        if host is None:
+                            patch.setattr(SenderEndpoint, "call", lose_run_reply)
+                        else:
+                            patch.setenv("SENTINEL_TEST_LOSE_RUN_REPLY", "1")
                         lost = _live(
                             capsys,
                             "send",
@@ -231,7 +258,7 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
                     assert lost["operation_id"] is None
                     deadline = monotonic() + 8
                     while True:
-                        exit_code = main(["reconcile", revision, "--sender", str(sender)])
+                        exit_code = main(["reconcile", revision, *reconcile_options])
                         capture = capsys.readouterr()
                         reconciled = json.loads(capture.out)
                         if exit_code != 4:
@@ -244,6 +271,29 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
                     assert reconciled["request_id"] == lost["request_id"]
                     assert grbl.program == expected * 2
                     assert len(list((root / "runs").glob("*/program.nc"))) == 2
+                    if host is not None:
+                        third = _live(capsys, *compile_args)
+                        revision = str(third["revision"])
+                        reviewed = prepare_review(load_compile(Path(revision)), MACHINE_ID)
+                        endpoint = SshSender(host, PurePosixPath(remote_jobs))
+                        staged = endpoint.stage(reviewed, program, reviewed.blueprint.read_bytes())
+                        tampered = Path(staged.parent / "blueprint.svg")
+                        tampered.chmod(0o600)
+                        tampered.write_text("<svg/>", encoding="utf-8")
+                        rejected = _live(
+                            capsys,
+                            "send",
+                            revision,
+                            *send_options,
+                            "--approve",
+                            reviewed.approval_id,
+                            code=1,
+                        )
+                        assert rejected["outcome"] == "rejected"
+                        assert not (Path(revision) / "submission").exists()
+                        assert grbl.program == expected * 2
+                        assert len(list((root / "runs").glob("*/program.nc"))) == 2
+
                 finally:
                     daemon.terminate()
                     daemon.wait(timeout=5)
