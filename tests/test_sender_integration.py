@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic, sleep
+from xml.etree import ElementTree
 
 import pytest
 
@@ -76,6 +77,7 @@ class FakeGrbl:
         self.offset = {"X": setup.work_zero_xy, "Y": setup.work_zero_xy, "Z": setup.work_zero_z}
         self.manual: list[str] = []
         self.program: list[str] = []
+        self.managed_trace: list[str] = []
 
     def run(self) -> None:
         line = bytearray()
@@ -114,6 +116,7 @@ class FakeGrbl:
             self.homes += 1
             self.manual.append(line)
         jog = re.fullmatch(r"\$J=G91G21([XYZ])(-?[\d.]+)F[\d.]+", line)
+        absolute_jog = re.fullmatch(r"\$J=G21G90G53((?:[XYZ]-?[\d.]+)+)F[\d.]+", line)
         zero = re.fullmatch(r"G10L20P0(X0|Y0|Z0|X0Y0Z0)", line)
         restore = re.fullmatch(r"G21G10L20P1X(-?[\d.]+)Y(-?[\d.]+)", line)
         if restore is not None:
@@ -129,6 +132,12 @@ class FakeGrbl:
             self.position[axis] += float(distance)
             self.manual.append(line)
             self.reply("ok\n")
+        elif absolute_jog is not None:
+            for axis, value in re.findall(r"([XYZ])(-?[\d.]+)", absolute_jog[1]):
+                self.position[axis] = float(value)
+            self.manual.append(line)
+            self.managed_trace.append(line)
+            self.reply("ok\n")
         elif zero is not None:
             for axis in zero[1][::2]:
                 self.offset[axis] = self.position[axis]
@@ -138,6 +147,7 @@ class FakeGrbl:
             self.reply(responses[line] + "ok\n")
         elif line and not line.startswith("$"):
             self.program.append(line)
+            self.managed_trace.append(line)
             if re.match(r"G[01](?=[XYZF]|$)", line):
                 coordinates = dict(re.findall(r"([XYZ])(-?[\d.]+)", line))
                 for axis, value in coordinates.items():
@@ -241,6 +251,120 @@ def _target_options(endpoint: SenderEndpoint) -> list[str]:
         "--socket",
         str(endpoint.socket),
     ]
+
+
+@pytest.mark.parametrize("transport", ["local", "ssh"])
+def test_managed_marker_approval_and_raised_return(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    transport: str,
+    siblings: tuple[Path, str, str],
+) -> None:
+    build, mill_ui, mill_python = siblings
+    source = tmp_path / "rectangle.pml.yml"
+    source.write_text(PML, encoding="utf-8")
+    compile_args = [
+        "compile",
+        str(source),
+        "--mill-ui",
+        mill_ui,
+        "--python",
+        mill_python,
+        "--jobs",
+        str(tmp_path / "jobs"),
+        "--plot",
+        "--machine",
+        "genmitsu_4040_pro",
+    ]
+    compiled = _live(capsys, *compile_args)
+    revision = str(compiled["revision"])
+    preview_start = ElementTree.parse(compiled["blueprints"][0]).findtext("{*}text")
+    assert preview_start is not None
+    start = re.fullmatch(r"Start G54 X([\d.]+) Y([\d.]+) mm", preview_start)
+    assert start is not None
+    entry_x, entry_y = start.groups()
+    entry = ["--managed", "marker", "--entry-x", entry_x, "--entry-y", entry_y]
+    marker = [*entry, "--retract-z", "10"]
+    target = ["--machine-id", MACHINE_ID]
+    review = _live(capsys, "review", revision, *target, *marker)
+    assert review["managed"] == "marker"
+    assert review["entry_work_mm"] == {"x": float(entry_x), "y": float(entry_y)}
+    assert review["retract_z_mm"] == 10
+
+    ssh = loopback_ssh(tmp_path / "ssh", monkeypatch) if transport == "ssh" else nullcontext()
+    with ssh as host, _simulation(build, SimSetup((0, 0))) as (endpoint, grbl, root):
+        options = _target_options(endpoint)
+        if host is not None:
+            options.extend(["--ssh-host", host, "--remote-jobs", str(root / "staged")])
+        command_options = _target_options(endpoint)
+        _live(capsys, "command", "home", *command_options)
+        for axis, distance in (("x", "10"), ("y", "12"), ("z", "-15")):
+            _live(
+                capsys,
+                "command",
+                "jog",
+                "--axis",
+                axis,
+                "--distance-mm",
+                distance,
+                *command_options,
+            )
+        _live(capsys, "command", "zero", "--axis", "all", *command_options)
+        original_manual = grbl.manual.copy()
+
+        approval = ["--approve", str(review["approval_id"])]
+        wrong_entry = [*marker]
+        wrong_entry[3] = str(float(entry_x) + 1)
+        for changed in ([], [*entry, "--retract-z", "9"], wrong_entry):
+            changed_review = _live(capsys, "review", revision, *target, *changed)
+            assert changed_review["approval_id"] != review["approval_id"]
+            result = _live(capsys, "send", revision, *options, *approval, *changed, code=1)
+            assert result["outcome"] == "rejected"
+        result = _live(capsys, "send", revision, *options, *marker, code=1)
+        assert result["outcome"] == "rejected"
+        assert not (Path(revision) / "submission").exists()
+
+        unsafe_revision = str(_live(capsys, *compile_args)["revision"])
+        unsafe = [*entry, "--retract-z", "16"]
+        unsafe_review = _live(capsys, "review", unsafe_revision, *target, *unsafe)
+        unsafe_result = _live(
+            capsys,
+            "send",
+            unsafe_revision,
+            *options,
+            *unsafe,
+            "--approve",
+            str(unsafe_review["approval_id"]),
+            code=1,
+        )
+        assert unsafe_result["outcome"] == "failed"
+        assert grbl.manual == original_manual and not grbl.program
+        assert grbl.position == {"X": 10, "Y": 12, "Z": -15}
+
+        result = _live(capsys, "send", revision, *options, *approval, *marker)
+        assert result["outcome"] == "completed"
+        assert result["final_work_mm"] == {"x": 0, "y": 0, "z": 10}
+        assert result["completed_lines"] == result["expected_lines"] == 14
+        expected = [
+            line.replace(" ", "")
+            for line in Path(compiled["programs"][0]).read_text(encoding="ascii").splitlines()
+        ]
+        assert grbl.managed_trace == [
+            "$J=G21G90G53Z-5.000000F300.000000",
+            f"$J=G21G90G53X{10 + float(entry_x):.6f}Y{12 + float(entry_y):.6f}F300.000000",
+            "$J=G21G90G53Z-15.000000F60.000000",
+            *expected,
+            "M5",
+            "$J=G21G90G53Z-5.000000F300.000000",
+            "$J=G21G90G53X10.000000Y12.000000F300.000000",
+        ]
+        assert not any(line.startswith(("M3", "M4")) for line in grbl.program)
+        assert grbl.homes == 1
+        assert grbl.position == {"X": 10, "Y": 12, "Z": -5}
+        reconcile_options = [] if host is not None else ["--sender", str(endpoint.executable)]
+        reconciled = _live(capsys, "reconcile", revision, *reconcile_options)
+        assert reconciled == {**result, "step": "reconcile"}
 
 
 @pytest.mark.parametrize("transport", ["local", "ssh"])

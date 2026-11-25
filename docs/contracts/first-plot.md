@@ -22,10 +22,22 @@ The local TOML registry declares integer `schema_version = 1`. An entry under `[
 
 Confirm the physical target at review and verify the preview's G54 start on the installed machine before sending. Commissioned bounds and the current work origin remain separate from the model's planning envelope.
 
+### Marker setup
+
+Home as needed, establish G54 X/Y zero at the board origin, and touch off
+the marker to set G54 Z zero. Lift the marker after touch-off. Read the
+contour entry from the preview's `Start G54` label. Confirm a retract height
+that clears the board and fixtures on both XY travel legs and fits the
+verified machine envelope. Issue #8 targets 10 mm of work Z clearance.
+
 ## Approval and submission
 
 1. `compile` records the output in its private revision directory and returns the revision path. `review REVISION --machine-id ID` returns the SVG, program, mode, target, and an approval ID binding the revision and both artifact digests. Show the operator the SVG and the target and mode for that revision.
+   For the managed marker run, add `--managed marker --entry-x X --entry-y Y --retract-z Z`.
+   Show the G54 contour entry and retract height alongside the preview.
+   The approval ID binds those values and the managed run mode.
 2. On an affirmative operator decision, pass that ID to `send REVISION --machine-id ID --approve APPROVAL_ID --socket PATH`. Send rechecks the compile record and both files. Changed artifacts, an approval ID from a different revision, an absent approval, a failed compile, or multiple programs prevent submission. A registry compile binds the physical machine ID and the planning profile digest.
+   Repeat the managed marker arguments exactly as reviewed at `send`.
 3. For the Genmitsu, Live reaches the Pi through `--ssh-host cncpi` and uses
    the service account `squinlan` with `/run/sentinel-sender/control.sock`.
    Configure noninteractive OpenSSH and trust the Pi's host key before use.
@@ -45,7 +57,9 @@ Confirm the physical target at review and verify the preview's G54 start on the 
    and event cursor on Skytech before invoking
    `sentinel-sender run FILE --submit --json` on the Pi. Sender checks
    its own admission, coordinates, and bounds. It journals the staged file
-   it uses. Each revision records at most one submission attempt.
+   it uses. A managed marker submission records the approved plan and adds
+   its arguments to the single `run` call. A Sender rejection ends the
+   attempt. Each revision records at most one submission attempt.
 6. Live retains the initial receipt and checks `operation ID` for the terminal
    result. A lost SSH reply or wait timeout leaves the outcome uncertain.
    `reconcile REVISION` reconnects to the recorded Sender host and uses the
@@ -60,6 +74,14 @@ The [Sender command contract](https://github.com/qprime/SentinelSender/blob/d0e8
 For a part submission, require a valid terminal JSON result from the bound Sender instance and submitted operation, a matching job run ID under `state_after.job`, `outcome` and job state of `completed`, and a fresh `Idle` controller observation with a null alarm. Require `state_after.job.total_lines` to be positive and the `transmitted`, `accepted`, and `completed` counters under `state_after.job.progress` to match it. An accepted result stays pending. Explicit rejection or failure is preserved, and incomplete or mismatched terminal evidence stays uncertain.
 
 Use Sender's `total_lines` as the expected count for the approved and staged program. Sender parses the exact staged file, strips comments and blank lines, and counts only sendable blocks. A raw file line count or mill_ui's report cannot substitute for that denominator. Live verifies the run identity and compares the reported counts. Capture `source_line` for diagnostics when present.
+
+For a managed marker run, require terminal `details` identifying marker
+mode, the approved `entry_work` X/Y, and the approved `retract_z_mm`.
+Require confirmed `final_work` within Sender's 0.04 mm XY tolerance at work
+zero and at or above the approved retract Z. Live reports `final_work_mm`
+when it verifies the raised return. `reconcile` uses the saved plan.
+To check a saved reply directly, give `verify --run-id` the approved
+managed marker arguments.
 
 For an explicit machine command, use the command list's expected state and the command-specific evidence from its own result. A prior command rejection remains a rejection even if a later status read shows `Idle`.
 
@@ -83,8 +105,11 @@ reconciliation after a lost submission reply. The SSH case adds temporary
 OpenSSH keys and a loopback SSH server, checks both files on the Sender
 host, and drops the SSH reply after an accepted submission. The compass rose
 case runs Live homing and one explicitly approved engraving against the same
-simulated controller, both locally and over OpenSSH. Use locally built Sender binaries and an installed
-mill_ui checkout. The engraving case uses mill_ui's native CAM build.
+simulated controller, both locally and over OpenSSH. The managed marker test
+covers changed and declined approval, clearance rejection before motion,
+the entry and return trace, and reconciliation through both transports.
+Use locally built Sender binaries and an installed mill_ui checkout. The
+engraving case uses mill_ui's native CAM build.
 
 ```sh
 export SENTINEL_SENDER_BUILD="$HOME/Code/SentinelSender/build/dev"
@@ -99,7 +124,7 @@ python -m pytest -rP tests/test_sender_integration.py
 | [#2 Compile](https://github.com/qprime/sentinel-live/issues/2) | Successful compile returns the artifacts from that invocation. Exit `3` with a diagnostic SVG stays rejected. An invocation failure or exit `0` with missing artifacts cannot become ready. A subsequent compile cannot reuse files from a previous revision. |
 | [#6 Verify](https://github.com/qprime/sentinel-live/issues/6) | A comment plus one sendable command expects one line. Accepted, delayed `Idle`, mismatched count, stale state, alarms, and malformed or interrupted replies never become verified completions. A rejected command remains rejected. |
 | [#7 Approve and send](https://github.com/qprime/sentinel-live/issues/7) | Decline, stale approval, changed bytes, wrong target, or an unsafe preflight produces zero `run` calls. One valid approval produces one call. A lost reply preserves uncertainty and generates zero automatic resubmissions. |
-| [#8 First plot](https://github.com/qprime/sentinel-live/issues/8) | After mill_ui #254, compile and review the rectangle at its intended scale and verify the zero-Z, spindle-off program in simulation. Verify the visible rectangle and fixed tip height on the Genmitsu under explicit operator authorization. |
+| [#8 First plot](https://github.com/qprime/sentinel-live/issues/8) | Simulate the approved rectangle at design scale, with raised travel to the contour, drawing at work Z zero, and raised return to work XY zero. Before the supervised Genmitsu run, record the installed revisions, work zero, verified bounds, and clearance for both traverses. With explicit operator authorization, verify the visible rectangle and record Sender's terminal result. |
 | [#9 Direct command and part](https://github.com/qprime/sentinel-live/issues/9) | Reject unknown commands and missing, stale, or disallowed state before dispatch. Verify simulated homing, then a reviewed and approved compass rose, with Sender's terminal evidence for both. |
 
 ## Evidence and review

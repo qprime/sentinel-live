@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic, sleep
 
-from sentinel_live.approval import PartApproval, approval_matches
+from sentinel_live.approval import MarkerRun, PartApproval, approval_matches
 from sentinel_live.compile import CompileResult
 from sentinel_live.ssh_sender import SshSender
 from sentinel_live.verify import (
@@ -79,6 +79,7 @@ class Attempt:
     ssh_host: str | None = None
     sender_executable: str | None = None
     remote_program: str | None = None
+    marker_run: MarkerRun | None = None
 
 
 @dataclass(frozen=True)
@@ -88,7 +89,7 @@ class Submission:
     attempt: Attempt | None = None
     verification: Verification | None = None
 
-    def fields(self) -> dict[str, str | int | None]:
+    def fields(self) -> dict[str, object]:
         attempt = self.attempt
         verification = self.verification
         identity = verification.identity if verification is not None else None
@@ -103,6 +104,8 @@ class Submission:
             "completed_lines": verification.completed_lines if verification is not None else None,
             "controller_state": verification.controller_state if verification is not None else None,
             "alarm": verification.alarm if verification is not None else None,
+            **(attempt.marker_run.fields() if attempt and attempt.marker_run else {}),
+            **(verification.raised_return_fields() if verification is not None else {}),
         }
 
 
@@ -169,6 +172,7 @@ def _prepare_attempt(endpoint: SenderEndpoint, approval: PartApproval) -> Attemp
         cursor,
         ssh_host=endpoint.ssh.host if endpoint.ssh is not None else None,
         sender_executable=str(endpoint.executable) if endpoint.ssh is not None else None,
+        marker_run=review.marker_run,
     )
 
 
@@ -219,7 +223,23 @@ def _read_attempt(directory: Path) -> Attempt:
         )
     ):
         raise ValueError("The remote submission record does not identify the Sender host and file")
-    return Attempt(request, service, machine, socket, digest, cursor, host, sender, remote_program)
+    raw_marker = record.get("marker_run")
+    marker = None
+    if raw_marker is not None:
+        plan = _object(raw_marker)
+        entry_x = plan.get("entry_x_mm")
+        entry_y = plan.get("entry_y_mm")
+        retract_z = plan.get("retract_z_mm")
+        if not (
+            isinstance(entry_x, (int, float))
+            and isinstance(entry_y, (int, float))
+            and isinstance(retract_z, (int, float))
+        ):
+            raise ValueError("Submission record is missing the approved marker entry or retract")
+        marker = MarkerRun(entry_x, entry_y, retract_z)
+    return Attempt(
+        request, service, machine, socket, digest, cursor, host, sender, remote_program, marker
+    )
 
 
 def _sync_directory(path: Path) -> None:
@@ -280,7 +300,7 @@ def _verify_reply(
             VerificationOutcome.UNCERTAIN, "Sender reply did not identify this submission", attempt
         )
     identity = OperationIdentity(attempt.service_id, operation, operation)
-    verification = verify_part(json.dumps(reply), identity)
+    verification = verify_part(json.dumps(reply), identity, attempt.marker_run)
     return Submission(verification.outcome, verification.diagnostic, attempt, verification)
 
 
@@ -356,6 +376,7 @@ def send_part(
             attempt.service_id,
             "--request-id",
             attempt.request_id,
+            *(attempt.marker_run.sender_arguments() if attempt.marker_run else ()),
         )
         report = _verify_reply(attempt, reply)
         if report.verification is not None or report.outcome in (

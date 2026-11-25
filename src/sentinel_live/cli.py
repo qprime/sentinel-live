@@ -6,7 +6,7 @@ import logging
 from dataclasses import asdict, replace
 from pathlib import Path, PurePosixPath
 
-from sentinel_live.approval import confirm_review, prepare_review
+from sentinel_live.approval import MarkerRun, confirm_review, prepare_review
 from sentinel_live.commands import CommandArguments, load_commands
 from sentinel_live.compile import CompileConfig, CompileOutcome, PlotOptions, compile_pml
 from sentinel_live.dispatch import DispatchResult, dispatch_command
@@ -82,9 +82,20 @@ def _compile(args: argparse.Namespace) -> int:
     return int(result.outcome is not CompileOutcome.READY)
 
 
+def _marker_run(args: argparse.Namespace) -> MarkerRun | None:
+    entry_x, entry_y, retract_z = args.entry_x, args.entry_y, args.retract_z
+    if args.managed is None:
+        if any(value is not None for value in (entry_x, entry_y, retract_z)):
+            raise ValueError("Entry and retract require --managed marker")
+        return None
+    if entry_x is None or entry_y is None or retract_z is None:
+        raise ValueError("Managed marker requires --entry-x, --entry-y, and --retract-z")
+    return MarkerRun(entry_x, entry_y, retract_z)
+
+
 def _review(args: argparse.Namespace) -> int:
     try:
-        review = prepare_review(load_compile(args.revision), args.machine_id)
+        review = prepare_review(load_compile(args.revision), args.machine_id, _marker_run(args))
     except (OSError, ValueError, RecursionError) as error:
         logger.warning("%s", error)
         print(json.dumps({"step": "review", "outcome": "rejected"}, separators=(",", ":")))
@@ -139,7 +150,7 @@ def _send(args: argparse.Namespace) -> int:
         if args.approve is None:
             raise ValueError("Explicit approval of the reviewed revision is required")
         result = load_compile(revision)
-        review = prepare_review(result, args.machine_id)
+        review = prepare_review(result, args.machine_id, _marker_run(args))
         approval = confirm_review(review, approved=args.approve == review.approval_id)
         endpoint = _sender_endpoint(args, remote_jobs=args.remote_jobs)
         report = send_part(result, approval, endpoint, wait_seconds=args.wait_seconds)
@@ -157,8 +168,11 @@ def _reconcile(args: argparse.Namespace) -> int:
 def _verify(args: argparse.Namespace) -> int:
     identity = OperationIdentity(args.service_id, args.operation_id, args.run_id)
     try:
+        marker_run = _marker_run(args)
+        if args.command is not None and marker_run is not None:
+            raise ValueError("Managed marker verification requires a run ID")
         raw = args.reply.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as error:
+    except (OSError, ValueError) as error:
         result = Verification(identity, diagnostic=str(error))
     else:
         if args.command is not None:
@@ -167,7 +181,7 @@ def _verify(args: argparse.Namespace) -> int:
                 raise ValueError(f"Unknown command: {args.command}")
             result = verify_command(raw, identity, command)
         else:
-            result = verify_part(raw, identity)
+            result = verify_part(raw, identity, marker_run)
     if result.diagnostic:
         logger.warning("%s", result.diagnostic)
     print(result.result_line())
@@ -347,6 +361,13 @@ def _sender_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--sender", type=Path)
 
 
+def _marker_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--managed", choices=("marker",), help="Use Sender's managed marker run")
+    parser.add_argument("--entry-x", type=float, help="Contour start at G54 work X in mm")
+    parser.add_argument("--entry-y", type=float, help="Contour start at G54 work Y in mm")
+    parser.add_argument("--retract-z", type=float, help="Clearance at G54 work Z in mm")
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sentinel-live")
     commands = parser.add_subparsers(required=True)
@@ -367,12 +388,14 @@ def _parser() -> argparse.ArgumentParser:
     review_parser = commands.add_parser("review", help="Identify the exact artifacts for review")
     review_parser.add_argument("revision", type=Path)
     review_parser.add_argument("--machine-id", required=True)
+    _marker_options(review_parser)
     review_parser.set_defaults(handler=_review)
 
     send_parser = commands.add_parser("send", help="Submit an explicitly approved compile revision")
     send_parser.add_argument("revision", type=Path)
     send_parser.add_argument("--machine-id", required=True)
     send_parser.add_argument("--approve", metavar="APPROVAL_ID")
+    _marker_options(send_parser)
     _sender_options(send_parser)
     send_parser.add_argument(
         "--remote-jobs", type=PurePosixPath, help="Private staging root on the Sender host"
@@ -394,6 +417,7 @@ def _parser() -> argparse.ArgumentParser:
     operation = verify_parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--run-id")
     operation.add_argument("--command")
+    _marker_options(verify_parser)
     verify_parser.set_defaults(handler=_verify)
 
     check_parser = commands.add_parser(

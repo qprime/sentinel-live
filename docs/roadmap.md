@@ -2,7 +2,7 @@
 
 ## First milestone · fixed-Z rectangle
 
-Compile an existing PML rectangle using mill_ui's plot output. Review the SVG, set the tip height, and run the one-file outline through Sender. Start in simulation and then record a supervised Genmitsu run. The [fixed-Z contract](design.md#fixed-z-plotting) defines the centerline and stroke-width behavior, and [issue #8](https://github.com/qprime/sentinel-live/issues/8) tracks acceptance.
+Compile a PML rectangle with mill_ui's fixed-Z plot output. Approve the SVG, G54 contour entry, and retract height, then run the outline in Sender's managed marker mode. Verify the raised approach, drawing at work Z zero, and raised return to work XY zero in simulation and on the supervised Genmitsu. [Fixed-Z contract](design.md#fixed-z-plotting) · [Issue #8](https://github.com/qprime/sentinel-live/issues/8)
 
 ## Follow-on · homing and compass rose
 

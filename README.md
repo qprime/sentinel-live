@@ -36,6 +36,8 @@ For a shop machine, use its installed ID from a local copy of the [TenneCNC mach
 
 To plot one path from a generated mill_ui blueprint, use the SVG as the input and pass `--plot --machine <profile> --plot-svg-stroke <path-id>`. The preview shows the selected outline at its physical scale.
 
+For a managed marker plot, add `--managed marker --entry-x X --entry-y Y --retract-z Z` to both `review` and `send`. Use the preview's G54 contour start and approve the clearance for the installed setup. Sender handles the approach and raised return to work XY zero, and Live verifies the returned position. [First plot contract](docs/contracts/first-plot.md#marker-setup)
+
 Use `sentinel-live verify --help` for saved Sender JSON replies and `sentinel-live check-command --help` for checks against a saved status reply. `check-part` accepts a [saved shop snapshot](docs/design.md#shop-setup-and-early-feasibility) and XY bounds in work coordinates. These commands operate on local files.
 
 ## Direct machine commands

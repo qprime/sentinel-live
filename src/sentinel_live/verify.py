@@ -4,13 +4,17 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from math import isfinite
+from math import hypot, isclose, isfinite
 from typing import cast
 
+from sentinel_live.approval import MarkerRun
 from sentinel_live.commands import MachineCommand, PositionFrame
 from sentinel_live.shop import Point
 
 SENDER_SCHEMA_VERSION = 1
+# Match Sender's managed position tolerance for the XY zero readback.
+_MANAGED_XY_TOLERANCE_MM = 0.04
+_FLOAT_ROUNDOFF_MM = 1e-9
 
 
 class VerificationOutcome(StrEnum):
@@ -73,6 +77,13 @@ class Verification:
 
     command_position: CommandPosition | None = None
     work_xy: WorkXyEvidence | None = None
+    final_work: CommandPosition | None = None
+
+    def raised_return_fields(self) -> dict[str, object]:
+        position = self.final_work
+        if position is None:
+            return {}
+        return {"final_work_mm": {"x": position.x_mm, "y": position.y_mm, "z": position.z_mm}}
 
     def result_line(self) -> str:
         fields: dict[str, object] = {
@@ -84,6 +95,7 @@ class Verification:
             "completed_lines": self.completed_lines,
             "controller_state": self.controller_state,
             "alarm": self.alarm,
+            **self.raised_return_fields(),
         }
         if self.command_position is not None:
             fields.update(self.command_position.fields())
@@ -201,7 +213,9 @@ def _confirmed_state(state: Mapping[str, object], expected: str) -> bool:
     )
 
 
-def verify_part(raw: str, identity: OperationIdentity) -> Verification:
+def verify_part(
+    raw: str, identity: OperationIdentity, marker_run: MarkerRun | None = None
+) -> Verification:
     report = Verification(identity)
     if identity.run_id is None:
         return replace(report, diagnostic="Part verification requires a run ID")
@@ -229,6 +243,35 @@ def verify_part(raw: str, identity: OperationIdentity) -> Verification:
         )
     ):
         return replace(report, diagnostic="Terminal reply lacks confirmed completion evidence")
+    details = _object(reply.get("details"))
+    if marker_run is not None:
+        entry = _object(details.get("entry_work"))
+        if (
+            details.get("managed") != "marker"
+            or _finite_number(entry.get("x_mm")) != marker_run.entry_x_mm
+            or _finite_number(entry.get("y_mm")) != marker_run.entry_y_mm
+            or _finite_number(details.get("retract_z_mm")) != marker_run.retract_z_mm
+        ):
+            return replace(report, diagnostic="Terminal marker result does not match approval")
+        final = _read_position(_object(details.get("final_work")), PositionFrame.WORK)
+        if (
+            final is None
+            or hypot(final.x_mm, final.y_mm) > _MANAGED_XY_TOLERANCE_MM
+            or (
+                final.z_mm < marker_run.retract_z_mm
+                and not isclose(
+                    final.z_mm, marker_run.retract_z_mm, rel_tol=0, abs_tol=_FLOAT_ROUNDOFF_MM
+                )
+            )
+        ):
+            return replace(
+                report, diagnostic="Terminal marker result lacks a confirmed raised return"
+            )
+        report = replace(report, final_work=final)
+    elif details.get("managed") == "marker":
+        return replace(
+            report, diagnostic="Marker verification requires the approved entry and retract"
+        )
     return replace(report, outcome=VerificationOutcome.COMPLETED)
 
 
@@ -243,6 +286,10 @@ def _finite_number(value: object) -> float | None:
 
 def _command_position(state: Mapping[str, object], frame: PositionFrame) -> CommandPosition | None:
     position = _object(_object(state.get("position")).get(frame))
+    return _read_position(position, frame)
+
+
+def _read_position(position: Mapping[str, object], frame: PositionFrame) -> CommandPosition | None:
     x = _finite_number(position.get("x_mm"))
     y = _finite_number(position.get("y_mm"))
     z = _finite_number(position.get("z_mm"))
