@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from math import isfinite
+from math import hypot, isfinite
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -19,6 +19,7 @@ from sentinel_live.verify import (
 )
 
 _POLL_SECONDS = 0.2
+_WORK_XY_TOLERANCE_MM = 0.01
 _NO_ARGUMENTS = CommandArguments()
 
 
@@ -57,6 +58,8 @@ class DispatchResult:
             and verification.command_position is not None
         ):
             fields.update(verification.command_position.fields())
+        if verification is not None and verification.work_xy is not None:
+            fields.update(verification.work_xy.fields())
         return fields
 
 
@@ -102,6 +105,19 @@ def _observe(
             diagnostic="Sender operation identity changed while checking the result",
         )
     verified = verify_command(json.dumps(reply), identity, command, machine_id=result.machine_id)
+    if verified.outcome is VerificationOutcome.COMPLETED and verified.work_xy is not None:
+        observed = verified.work_xy.observed
+        expected = result.arguments.work_xy
+        if (verified.work_xy.restored and not result.arguments.restore) or (
+            expected is not None
+            and hypot(observed.x_mm - expected.x_mm, observed.y_mm - expected.y_mm)
+            > _WORK_XY_TOLERANCE_MM
+        ):
+            verified = replace(
+                verified,
+                outcome=VerificationOutcome.UNCERTAIN,
+                diagnostic="Sender G54 evidence conflicts with the requested operation",
+            )
     return replace(
         result, outcome=verified.outcome, verification=verified, diagnostic=verified.diagnostic
     )

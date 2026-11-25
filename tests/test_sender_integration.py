@@ -18,9 +18,21 @@ import pytest
 
 from sentinel_live.approval import prepare_review
 from sentinel_live.cli import main
+from sentinel_live.modes import PartMode
 from sentinel_live.revision import load_compile
+from sentinel_live.shop import (
+    Bounds,
+    Machine,
+    Observation,
+    Point,
+    SetupSource,
+    ShopSetup,
+    Tool,
+    write_setup,
+)
 from sentinel_live.ssh_sender import SshSender
 from sentinel_live.submit import SenderEndpoint
+from sentinel_live.work_setup import WorkSetup, WorkSetupKey
 from ssh_fixture import loopback_ssh
 
 PML = """
@@ -59,6 +71,8 @@ class FakeGrbl:
         self.stop = Event()
         self.position = {"X": setup.start[0], "Y": setup.start[1], "Z": 0.0}
         self.homes = 0
+        self.work_system = 54
+        self.ignore_xy_restore = False
         self.offset = {"X": setup.work_zero_xy, "Y": setup.work_zero_xy, "Z": setup.work_zero_z}
         self.manual: list[str] = []
         self.program: list[str] = []
@@ -91,7 +105,7 @@ class FakeGrbl:
         responses = {
             "$I": "[VER:1.1h.20190825:]\n[OPT:V,15,128]\n",
             "$$": SETTINGS + f"$132={self.setup.z_travel}.0\n",
-            "$G": "[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F10 S0]\n",
+            "$G": f"[GC:G0 G{self.work_system} G17 G21 G90 G94 M5 M9 T0 F10 S0]\n",
             "$#": "[TLO:0.000]\n",
             "$H": "",
         }
@@ -101,7 +115,16 @@ class FakeGrbl:
             self.manual.append(line)
         jog = re.fullmatch(r"\$J=G91G21([XYZ])(-?[\d.]+)F[\d.]+", line)
         zero = re.fullmatch(r"G10L20P0(X0|Y0|Z0|X0Y0Z0)", line)
-        if jog is not None:
+        restore = re.fullmatch(r"G21G10L20P1X(-?[\d.]+)Y(-?[\d.]+)", line)
+        if restore is not None:
+            if not self.ignore_xy_restore:
+                self.offset.update(
+                    X=self.position["X"] - float(restore[1]),
+                    Y=self.position["Y"] - float(restore[2]),
+                )
+            self.manual.append(line)
+            self.reply("ok\n")
+        elif jog is not None:
             axis, distance = jog.groups()
             self.position[axis] += float(distance)
             self.manual.append(line)
@@ -281,6 +304,125 @@ def test_simulated_marker_touch_off_and_lift(
             "$J=G91G21Z4.000000F300.000000",
         ]
         assert not grbl.program
+
+
+@pytest.mark.parametrize("transport", ["local", "ssh"])
+def test_saved_board_origin_can_be_reused_and_restored_without_motion(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    sender_build: Path,
+    transport: str,
+) -> None:
+    profiles = tmp_path / "setups"
+    session = tmp_path / "shop.json"
+    machine = Machine(MACHINE_ID, Bounds(0, 0, 40, 40))
+    write_setup(
+        session,
+        ShopSetup(
+            machine=Observation(machine, SetupSource.CONFIGURATION),
+            tool=Observation(Tool("marker", PartMode.PLOT), SetupSource.OPERATOR),
+        ),
+    )
+
+    def setup_args(action: str) -> list[str]:
+        return ["setup", action, "whiteboard", "--setups", str(profiles)]
+
+    ssh = loopback_ssh(tmp_path / "ssh", monkeypatch) if transport == "ssh" else nullcontext()
+    with ssh as host, _simulation(sender_build, SimSetup((0, 0))) as (endpoint, grbl, _root):
+        options = _target_options(endpoint)
+        if host is not None:
+            options.extend(["--ssh-host", host])
+        bounds = ["--bounds", "0", "0", "20", "15", "--no-fixtures"]
+        save_args = [*setup_args("save"), *bounds, *options]
+        activate_args = [*setup_args("activate"), "--shop-setup", str(session), *options]
+        show_args = [*setup_args("show"), "--machine-id", MACHINE_ID]
+
+        assert _live(capsys, *save_args, code=1)["outcome"] == "rejected"
+        _live(capsys, "command", "home", *options)
+        _live(capsys, "command", "jog", "--axis", "x", "--distance-mm", "10", *options)
+        _live(capsys, "command", "jog", "--axis", "y", "--distance-mm", "12", *options)
+        for axis in ("x", "y"):
+            _live(capsys, "command", "zero", "--axis", axis, *options)
+        saved = _live(capsys, *save_args)
+        assert saved["observed_xy_mm"] == {"x": 10, "y": 12}
+        assert _live(capsys, *show_args)["setup"] == saved["setup"]
+        first = WorkSetupKey(profiles, MACHINE_ID, "whiteboard").load()
+        other = WorkSetupKey(profiles, "another-machine", "whiteboard")
+        other.save(WorkSetup(other.machine_id, other.name, first.origin, Bounds(0, 0, 4, 6)))
+        assert other.load().stock != first.stock
+        assert _live(capsys, *show_args)["setup"] == saved["setup"]
+
+        _live(capsys, "command", "home", *options)
+        before = grbl.manual.copy()
+        verified = _live(capsys, *activate_args)
+        assert verified["restored"] is False
+        assert verified["observed_xy_mm"] == {"x": 10, "y": 12}
+        assert grbl.manual == before
+        result = _live(
+            capsys, "check-part", str(session), "--mode", "plot", "--bounds", "1", "1", "8", "9"
+        )
+        assert result["outcome"] == "feasible_with_assumptions"
+
+        outside = _live(
+            capsys,
+            "check-part",
+            str(session),
+            "--mode",
+            "plot",
+            "--bounds",
+            "1",
+            "1",
+            "21",
+            "9",
+            code=1,
+        )
+        assert outside["detail"] == "Requested bounds exceed the stock"
+
+        wrong_machine = options.copy()
+        wrong_machine[1] = other.machine_id
+        assert (
+            _live(capsys, *setup_args("activate"), *wrong_machine, code=1)["outcome"] == "rejected"
+        )
+        grbl.work_system = 55
+        assert _live(capsys, *activate_args, "--restore", code=1)["outcome"] == "failed"
+        assert grbl.manual == before
+        grbl.work_system = 54
+
+        _live(capsys, "command", "zero", "--axis", "all", *options)
+        before = grbl.manual.copy()
+        mismatch = _live(capsys, *activate_args, code=1)
+        assert mismatch["observed_xy_mm"] == {"x": 0, "y": 0}
+        assert mismatch["expected_xy_mm"] == {"x": 10, "y": 12}
+        assert grbl.manual == before
+
+        grbl.ignore_xy_restore = True
+        failed = _live(capsys, *activate_args, "--restore", code=1)
+        assert failed["observed_xy_mm"] == {"x": 0, "y": 0}
+        assert failed["outcome"] == "failed"
+        grbl.ignore_xy_restore = False
+        before_position = grbl.position.copy()
+        before_z = grbl.offset["Z"]
+        restored = _live(capsys, *activate_args, "--restore")
+        assert restored["restored"] is True
+        assert restored["observed_xy_mm"] == {"x": 10, "y": 12}
+        assert grbl.position == before_position
+        assert grbl.offset["Z"] == before_z
+        assert grbl.manual[len(before) :] == ["G21G10L20P1X-10.000000Y-12.000000"] * 2
+        assert endpoint.call("status")["state"]["work_reference"] is False
+
+        _live(capsys, "command", "zero", "--axis", "z", *options)
+        assert endpoint.call("status")["state"]["work_reference"] is True
+
+        alternate = WorkSetupKey(profiles, MACHINE_ID, "other-board")
+        alternate.save(WorkSetup(MACHINE_ID, alternate.name, Point(11, 13), first.stock))
+        grbl.offset.update(X=11, Y=13)
+        adopted = _live(
+            capsys, "setup", "activate", alternate.name, "--setups", str(profiles), *options
+        )
+        assert adopted["restored"] is False
+        assert endpoint.call("status")["state"]["work_reference"] is False
+        assert grbl.offset["Z"] == before_z
 
 
 @pytest.mark.parametrize("transport", ["local", "ssh"])

@@ -84,6 +84,38 @@ For an explicit request on another Sender host, provide the host and its private
 socket with `--ssh-host` and `--socket`. The command can start motion on the
 selected machine.
 
+## Save and reuse a work setup
+
+After homing, jog to the marked origin and set work X/Y zero in G54. Save
+the verified origin with usable bounds in work millimeters. For example, a
+board whose usable area extends 180 mm in +X and 120 mm in +Y from zero
+uses `--bounds 0 0 180 120`. Negative bounds also work when the chosen datum
+is at a different corner.
+
+```sh
+sentinel-live setup save whiteboard --machine-id genmitsu-4040 \
+  --bounds 0 0 180 120 --ssh-host cncpi --socket /run/sentinel-sender/control.sock
+sentinel-live setup show whiteboard --machine-id genmitsu-4040
+sentinel-live setup activate whiteboard --machine-id genmitsu-4040 \
+  --ssh-host cncpi --socket /run/sentinel-sender/control.sock
+```
+
+Each machine has its own named records under
+`$XDG_STATE_HOME/sentinel-live/setups` (default `~/.local/state` for
+`XDG_STATE_HOME`). Use `--setups PATH` to select another location. Repeating
+`save` updates that named record.
+
+After homing, `activate` checks the current G54 offset. If the offset differs,
+Live reports the observed and expected XY. Run it again with `--restore`
+only after confirming the board is still at its marked position. Sender
+writes and verifies X/Y with the axes stationary. Restore preserves the Z
+offset and requires a fresh Z touch-off for a verified XYZ reference.
+
+Use `--shop-setup PATH` on `activate` to update a matching shop snapshot for
+`check-part`. Record each fixture keep-out with `--fixture X_MIN Y_MIN X_MAX Y_MAX`,
+or confirm there are none with `--no-fixtures` when saving. Without either,
+fixture locations remain unknown and feasibility asks for confirmation.
+
 ## Review and submit one part
 
 Use the `revision` from a successful `compile` result. Review the SVG at the

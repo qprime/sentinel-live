@@ -200,6 +200,14 @@ def test_packaged_list_pins_command_and_validates_sender_verb() -> None:
             axes=("x", "y", "z", "all"),
             result_position=PositionFrame.WORK,
         ),
+        MachineCommand(
+            "work-xy",
+            ("Idle",),
+            "Idle",
+            True,
+            requires_verified_jog_envelope=True,
+            accepts_work_xy=True,
+        ),
     )
     with pytest.raises(ValueError, match="valid Sender verb"):
         parse_commands(

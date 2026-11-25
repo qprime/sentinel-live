@@ -172,6 +172,20 @@ uses the same Live entry point.
 
 Each bounds record has `x_min_mm`, `y_min_mm`, `x_max_mm`, and `y_max_mm`. Update the record when the operator confirms a new setup or invalidates an observation. The first checker tests requested XY extent against stock, travel, and fixture bounds, and checks loaded-tool compatibility. An unspecified tool can use the confirmed compatible tool as an explicit assumption. The check provides an early answer for an XY request. Compilation and operator approval still apply before a program is submitted.
 
+### Named work setups
+
+A [named work setup](../src/sentinel_live/work_setup.py) stores a machine ID,
+a measured G54 machine-frame XY origin, usable work-frame stock bounds, and
+optional fixture keep-outs. The Live CLI keeps the records across sessions,
+keyed by machine and name. Sender supplies fresh G54 evidence after homing
+and owns any explicitly requested offset write and readback. The named
+record stores XY only. A changed offset clears Sender's verified Z reference
+until the operator touches off the current tool.
+
+On verified activation, Live can apply the stock, fixtures, and observed XY
+to a shop snapshot for the same machine. When fixtures are unspecified,
+their locations remain unknown in the updated snapshot.
+
 ## The mill_ui compile contract
 
 The initial contract was checked against the compass rose recipe on August 11, 2026. The wrapper follows the current [mill_ui CLI and exit codes](https://github.com/qprime/mill_ui/blob/main/cli/mill.py#L487-L505).

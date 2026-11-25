@@ -8,6 +8,7 @@ from math import isfinite
 from typing import cast
 
 from sentinel_live.commands import MachineCommand, PositionFrame
+from sentinel_live.shop import Point
 
 SENDER_SCHEMA_VERSION = 1
 
@@ -43,6 +44,24 @@ class CommandPosition:
 
 
 @dataclass(frozen=True)
+class WorkXyEvidence:
+    observed: Point
+    expected: Point | None
+    restored: bool
+
+    def fields(self) -> dict[str, object]:
+        return {
+            "observed_xy_mm": {"x": self.observed.x_mm, "y": self.observed.y_mm},
+            "expected_xy_mm": (
+                {"x": self.expected.x_mm, "y": self.expected.y_mm}
+                if self.expected is not None
+                else None
+            ),
+            "restored": self.restored,
+        }
+
+
+@dataclass(frozen=True)
 class Verification:
     identity: OperationIdentity
     outcome: VerificationOutcome = VerificationOutcome.UNCERTAIN
@@ -53,6 +72,7 @@ class Verification:
     diagnostic: str = ""
 
     command_position: CommandPosition | None = None
+    work_xy: WorkXyEvidence | None = None
 
     def result_line(self) -> str:
         fields: dict[str, object] = {
@@ -67,6 +87,8 @@ class Verification:
         }
         if self.command_position is not None:
             fields.update(self.command_position.fields())
+        if self.work_xy is not None:
+            fields.update(self.work_xy.fields())
         return json.dumps(fields, separators=(",", ":"))
 
 
@@ -236,6 +258,25 @@ def _verified_machine_reference(state: Mapping[str, object]) -> bool:
     )
 
 
+def _work_xy_point(value: object) -> Point | None:
+    point = _object(value)
+    x = _finite_number(point.get("x_mm"))
+    y = _finite_number(point.get("y_mm"))
+    return Point(x, y) if x is not None and y is not None else None
+
+
+def _work_xy_evidence(reply: Mapping[str, object]) -> WorkXyEvidence | None:
+    details = _object(reply.get("details"))
+    if details.get("work_system") != 54:
+        return None
+    observed = _work_xy_point(details.get("observed_xy_mm"))
+    restored = details.get("restored")
+    if observed is None or not isinstance(restored, bool):
+        return None
+    expected = _work_xy_point(details.get("expected_xy_mm"))
+    return WorkXyEvidence(observed, expected, restored)
+
+
 def verify_command(
     raw: str, identity: OperationIdentity, command: MachineCommand, *, machine_id: str | None = None
 ) -> Verification:
@@ -245,6 +286,13 @@ def verify_command(
     except (ValueError, RecursionError):
         return replace(report, diagnostic="Sender reply is not valid JSON")
     state, report = _result_details(reply, report)
+    if command.accepts_work_xy and (
+        sender_service_id(reply) == identity.service_id
+        and reply.get("operation_id") == identity.operation_id
+        and reply.get("command") == command.name
+        and (machine_id is None or state.get("machine_id") == machine_id)
+    ):
+        report = replace(report, work_xy=_work_xy_evidence(reply))
     terminal = _terminal_check(reply, report)
     if terminal is not None:
         return terminal
@@ -258,6 +306,10 @@ def verify_command(
         command.requires_machine_reference and not _verified_machine_reference(state)
     ):
         return replace(report, diagnostic="Terminal reply lacks required command evidence")
+    if command.accepts_work_xy:
+        offset = _work_xy_point(_object(state.get("position")).get("offset"))
+        if report.work_xy is None or offset != report.work_xy.observed:
+            return replace(report, diagnostic="Terminal reply lacks confirmed G54 XY evidence")
     position = None
     if command.result_position is not None:
         position = _command_position(state, command.result_position)

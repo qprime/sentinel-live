@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path, PurePosixPath
 
 from sentinel_live.approval import confirm_review, prepare_review
@@ -14,7 +14,7 @@ from sentinel_live.feasibility import FeasibilityOutcome, PartRequest, check_par
 from sentinel_live.machine_registry import MachineSelection
 from sentinel_live.modes import PartMode
 from sentinel_live.revision import load_compile, record_compile
-from sentinel_live.shop import Bounds, read_setup
+from sentinel_live.shop import Bounds, read_setup, write_setup
 from sentinel_live.ssh_sender import SshSender
 from sentinel_live.submit import SenderEndpoint, Submission, reconcile_part, send_part
 from sentinel_live.verify import (
@@ -25,9 +25,11 @@ from sentinel_live.verify import (
     verify_command,
     verify_part,
 )
+from sentinel_live.work_setup import WorkSetup, WorkSetupKey, work_setup_root
 
 logger = logging.getLogger(__name__)
 _DEFAULT_REMOTE_SENDER = Path("/opt/sentinel-sender/current/bin/sentinel-sender")
+_WORK_SETUP_WAIT_SECONDS = 30
 
 
 def _compile(args: argparse.Namespace) -> int:
@@ -217,6 +219,128 @@ def _command(args: argparse.Namespace) -> int:
     return int(result.outcome is not VerificationOutcome.COMPLETED)
 
 
+def _work_setup_key(args: argparse.Namespace) -> WorkSetupKey:
+    return WorkSetupKey(args.setups.expanduser(), args.machine_id, args.name)
+
+
+def _work_setup_command(args: argparse.Namespace, arguments: CommandArguments) -> DispatchResult:
+    command = next(item for item in load_commands().commands if item.accepts_work_xy)
+    return dispatch_command(
+        command,
+        _sender_endpoint(args),
+        args.machine_id,
+        wait_seconds=_WORK_SETUP_WAIT_SECONDS,
+        arguments=arguments,
+    )
+
+
+def _work_setup_action(args: argparse.Namespace) -> int:
+    fields: dict[str, object] = {"step": f"setup_{args.action}", "outcome": "rejected"}
+    try:
+        fields.update(args.work_setup_handler(args))
+    except (OSError, ValueError, RecursionError) as error:
+        logger.warning("%s", error)
+    print(json.dumps(fields, separators=(",", ":")))
+    if fields["outcome"] == VerificationOutcome.PENDING:
+        return 4
+    return int(fields["outcome"] != VerificationOutcome.COMPLETED)
+
+
+def _work_setup_fields(report: DispatchResult) -> dict[str, object]:
+    if report.diagnostic:
+        logger.warning("%s", report.diagnostic)
+    fields = report.fields()
+    del fields["step"]
+    return fields
+
+
+def _save_work_setup(args: argparse.Namespace) -> dict[str, object]:
+    key = _work_setup_key(args)
+    stock = Bounds(*args.bounds)
+    fixtures = None
+    if args.fixture is not None:
+        fixtures = tuple(Bounds(*bounds) for bounds in args.fixture)
+    elif args.no_fixtures:
+        fixtures = ()
+    report = _work_setup_command(args, CommandArguments())
+    fields = _work_setup_fields(report)
+    if report.outcome == VerificationOutcome.COMPLETED:
+        assert report.verification is not None and report.verification.work_xy is not None
+        setup = WorkSetup(
+            key.machine_id, key.name, report.verification.work_xy.observed, stock, fixtures
+        )
+        key.save(setup)
+        fields.update(setup=asdict(setup), path=str(key.path))
+    return fields
+
+
+def _show_work_setup(args: argparse.Namespace) -> dict[str, object]:
+    key = _work_setup_key(args)
+    return {"outcome": "completed", "setup": asdict(key.load()), "path": str(key.path)}
+
+
+def _activate_work_setup(args: argparse.Namespace) -> dict[str, object]:
+    setup = _work_setup_key(args).load()
+    if args.shop_setup is not None:
+        setup.shop_setup(read_setup(args.shop_setup), setup.origin)
+    report = _work_setup_command(args, CommandArguments(work_xy=setup.origin, restore=args.restore))
+    fields = _work_setup_fields(report)
+    fields["setup"] = asdict(setup)
+    if report.outcome == VerificationOutcome.COMPLETED and args.shop_setup is not None:
+        assert report.verification is not None and report.verification.work_xy is not None
+        try:
+            snapshot = setup.shop_setup(
+                read_setup(args.shop_setup), report.verification.work_xy.observed
+            )
+            write_setup(args.shop_setup, snapshot)
+        except (OSError, ValueError, RecursionError) as error:
+            logger.warning(
+                "G54 XY was verified but the shop snapshot could not be updated: %s", error
+            )
+            fields["outcome"] = VerificationOutcome.FAILED
+        else:
+            fields["shop_setup"] = str(args.shop_setup)
+    return fields
+
+
+def _setup_options(parser: argparse.ArgumentParser) -> None:
+    actions = parser.add_subparsers(required=True, dest="action")
+    save = actions.add_parser("save", help="Save the current measured G54 XY and usable bounds")
+    show = actions.add_parser("show", help="Read a saved setup without contacting Sender")
+    activate = actions.add_parser("activate", help="Verify a saved setup against the machine")
+    for action, handler in (
+        (save, _save_work_setup),
+        (show, _show_work_setup),
+        (activate, _activate_work_setup),
+    ):
+        action.add_argument("name")
+        action.add_argument("--machine-id", required=True)
+        action.add_argument("--setups", type=Path, default=work_setup_root())
+        action.set_defaults(handler=_work_setup_action, work_setup_handler=handler)
+    for action in (save, activate):
+        _sender_options(action)
+    save.add_argument(
+        "--bounds", type=float, nargs=4, required=True, metavar=("X_MIN", "Y_MIN", "X_MAX", "Y_MAX")
+    )
+    fixtures = save.add_mutually_exclusive_group()
+    fixtures.add_argument(
+        "--fixture",
+        type=float,
+        nargs=4,
+        action="append",
+        metavar=("X_MIN", "Y_MIN", "X_MAX", "Y_MAX"),
+    )
+    fixtures.add_argument(
+        "--no-fixtures",
+        action="store_true",
+        help="Confirm the usable area has no fixture keep-outs",
+    )
+    activate.add_argument("--restore", action="store_true", help="Authorize a G54 XY offset change")
+    activate.add_argument(
+        "--shop-setup", type=Path, help="Update this shop snapshot after verification"
+    )
+
+
 def _sender_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--socket", type=Path, required=True)
     parser.add_argument("--ssh-host", help="Sender host or alias from OpenSSH configuration")
@@ -297,6 +421,7 @@ def _parser() -> argparse.ArgumentParser:
     command_parser.add_argument("status", type=Path)
     command_parser.add_argument("--service-id", required=True)
     command_parser.set_defaults(handler=_check_command)
+    _setup_options(commands.add_parser("setup", help="Save and activate named work setups"))
     return parser
 
 

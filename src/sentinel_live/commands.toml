@@ -22,3 +22,11 @@ expected_state = "Idle"
 requires_machine_reference = false
 axes = ["x", "y", "z", "all"]
 result_position = "work"
+
+[[command]]
+name = "work-xy"
+allowed_from = ["Idle"]
+expected_state = "Idle"
+requires_machine_reference = true
+requires_verified_jog_envelope = true
+accepts_work_xy = true

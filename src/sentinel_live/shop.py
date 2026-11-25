@@ -184,11 +184,15 @@ def read_setup(path: Path) -> ShopSetup:
 
 
 def write_setup(path: Path, setup: ShopSetup) -> None:
+    write_json(path, setup.to_json())
+
+
+def write_json(path: Path, content: str) -> None:
     temporary: Path | None = None
     try:
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
             temporary = Path(file.name)
-            file.write(setup.to_json())
+            file.write(content)
         temporary.replace(path)
     finally:
         if temporary is not None:
