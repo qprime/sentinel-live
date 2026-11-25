@@ -17,7 +17,7 @@ The [original compass rose recipe](https://github.com/qprime/mill_ui/blob/568961
 
 The follow-on verifies the direct-command and approved part paths in simulation. A machine plot uses the fixed-Z output contract.
 
-The [SentinelSender CLI](https://github.com/qprime/SentinelSender/blob/main/docs/contracts/commands.md) exposes homing, status, and job submission. Live still needs the wrappers and the approval and verification flow described in the [design](design.md). The simulation target needs homing and position reporting.
+The [SentinelSender CLI](https://github.com/qprime/SentinelSender/blob/main/docs/contracts/commands.md) exposes homing, status, and job submission. Live submits and verifies a single approved part. The combined demo needs direct homing dispatch and its verification against the simulator.
 
 The run ends in one printed line naming what was homed, how much was sent
 against how much was planned, and whether anything alarmed. Its exact format is

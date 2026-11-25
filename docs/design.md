@@ -84,7 +84,7 @@ approve         you open the blueprint SVG. Yes sends. No returns │
 
 The agent reads the printed result line to decide what to do next.
 
-The operator explicitly approves the compiled blueprint before Live can submit its part job to SentinelSender. Declining returns to interpretation. A revised compile requires fresh approval. The mechanism for enforcing approval at Live's send entry point will be specified with [6].
+The operator explicitly approves the compiled blueprint before Live can submit its part job to SentinelSender. Declining returns to interpretation. A revised compile requires fresh approval. The [review and submission contract](contracts/first-plot.md#approval-and-submission) defines how the operator approves the exact reviewed artifacts and how Live stages and verifies the job.
 
 ## Components
 
@@ -94,9 +94,9 @@ The operator explicitly approves the compiled blueprint before Live can submit i
 | 1 | Interpret | The conversational agent supplies PML or selects a machine command | Provided by the agent host |
 | 2 | Feasibility check | Check requested XY bounds against a saved shop setup | [#11](https://github.com/qprime/sentinel-live/issues/11) |
 | 4 | Compile glue | Allocate a revision workspace, invoke mill_ui, and return its artifacts or diagnostics | [#2](https://github.com/qprime/sentinel-live/issues/2) |
-| — | Approve | Record approval of the exact reviewed artifacts, output mode, and target machine | Offline verification available. Send enforcement follows in [#7](https://github.com/qprime/sentinel-live/issues/7). |
+| — | Approve | Record approval of the exact reviewed artifacts, output mode, and target machine | Enforced at part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). |
 | — | Command list | Shared data file and validation for the first direct command | Offline eligibility checks available. Dispatch follows in [#9](https://github.com/qprime/sentinel-live/issues/9). |
-| 6 | Send glue | Enforce part approval and command state requirements, then invoke SentinelSender | Pending |
+| 6 | Send glue | Enforce part approval and command state requirements, then invoke SentinelSender | Part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). Command dispatch follows in [#9](https://github.com/qprime/sentinel-live/issues/9). |
 | 7 | Verify | Compare saved results against operation identity and terminal evidence | [#6](https://github.com/qprime/sentinel-live/issues/6) |
 
 ## What [7] compares

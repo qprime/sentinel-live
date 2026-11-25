@@ -2,7 +2,7 @@
 
 Sentinel Live is the planned conversational front end for the Sentinel CNC tools. An operator can describe a part, such as a panel with mounting holes, or request a machine action, such as homing. A conversational agent interprets the request. Deterministic Python coordinates the tools that compile, send, and verify it.
 
-The Python package provides offline compilation, review records, and verification of saved operation replies. The [parent issue](https://github.com/qprime/sentinel-live/issues/1) tracks the first operator workflow.
+The Python package compiles parts, records review of the exact artifacts, and submits explicitly approved jobs to SentinelSender. The [parent issue](https://github.com/qprime/sentinel-live/issues/1) tracks the first operator workflow.
 
 ## How it works
 
@@ -38,6 +38,29 @@ To plot one path from a generated mill_ui blueprint, use the SVG as the input an
 
 Use `sentinel-live verify --help` for saved Sender JSON replies and `sentinel-live check-command --help` for checks against a saved status reply. `check-part` accepts a [saved shop snapshot](docs/design.md#shop-setup-and-early-feasibility) and XY bounds in work coordinates. These commands operate on local files.
 
+## Review and submit one part
+
+Use the `revision` from a successful `compile` result. Review the SVG at the
+reported `blueprint` path and confirm the target machine and mode. Supply the
+reported `approval_id` only after the operator approves that exact revision.
+
+```sh
+sentinel-live review "$REVISION" --machine-id "$MACHINE_ID"
+sentinel-live send "$REVISION" --machine-id "$MACHINE_ID" \
+  --approve "$APPROVAL_ID" --socket "$SENDER_SOCKET"
+sentinel-live reconcile "$REVISION"
+```
+
+`send` can start machine motion. Run it on the Sender host under the account
+that can access the explicitly selected socket. Use `--sender` if the CLI is
+outside `PATH`. The fixed-Z setup and controller prerequisites are in the
+[first plot contract](docs/contracts/first-plot.md#approval-and-submission).
+
+A submission result includes the Sender IDs and confirmed line counts when
+available. Use `reconcile` after an interrupted or uncertain result. It only
+reads evidence from the original submission. `--wait-seconds 0` returns the
+initial receipt immediately and allows the caller to check the result later.
+
 ## Development
 
 Start with [AGENTS.md](AGENTS.md) for repository instructions and links to the workflows for specifying, implementing, verifying, diagnosing, and reviewing a change. Use the [design](docs/design.md) to locate an integration boundary and the [invariants](docs/invariants/README.md) to check the guarantees it must preserve.
@@ -54,7 +77,10 @@ python -m mypy --strict src
 python -m pytest
 ```
 
-The same checks run in CI. The test suite uses fixtures at the external tool boundaries and runs without a controller or sibling tools.
+The same checks run in CI. The test suite uses fixtures at the external tool boundaries and runs without a
+controller or sibling tools. To exercise the real compiler, Sender CLI, and
+Sender service on an isolated GRBL pseudo-terminal, run the
+[first plot integration test](docs/contracts/first-plot.md#simulation-and-acceptance).
 
 ## License
 

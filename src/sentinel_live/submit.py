@@ -1,0 +1,411 @@
+from __future__ import annotations
+
+import json
+import logging
+import subprocess
+from dataclasses import asdict, dataclass, replace
+from hashlib import sha256
+from math import isfinite
+from os import O_RDONLY, close, fsync
+from os import open as open_fd
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from time import monotonic, sleep
+
+from sentinel_live.approval import PartApproval, approval_matches
+from sentinel_live.compile import CompileResult
+from sentinel_live.verify import (
+    SENDER_SCHEMA_VERSION,
+    OperationIdentity,
+    Verification,
+    VerificationOutcome,
+    verify_part,
+)
+
+_RECEIPT = "receipt.json"
+_TERMINAL = "terminal.json"
+_IPC_TIMEOUT_SECONDS = 5
+_POLL_SECONDS = 0.2
+_MAX_EVENT_PAGES = 8
+_REJECTED = ("rejected", "conflict")
+_FAILED = ("failed", "cancelled", "stopped", "aborted", "interrupted", "unavailable")
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SenderEndpoint:
+    executable: Path
+    socket: Path
+
+    def call(self, *arguments: str) -> dict[str, object]:
+        try:
+            process = subprocess.run(
+                [str(self.executable), "--socket", str(self.socket), "--json", *arguments],
+                check=False,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=_IPC_TIMEOUT_SECONDS,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ValueError(f"Sender {arguments[0]}: {error}") from error
+        if process.stderr.strip():
+            logger.warning("%s", process.stderr.rstrip())
+        try:
+            return _read_object(process.stdout)
+        except (ValueError, RecursionError) as error:
+            raise ValueError(f"Sender {arguments[0]} returned no valid JSON reply") from error
+
+
+@dataclass(frozen=True)
+class Attempt:
+    request_id: str
+    service_id: str
+    machine_id: str
+    socket: str
+    program_sha256: str
+    event_cursor: int
+
+
+@dataclass(frozen=True)
+class Submission:
+    outcome: VerificationOutcome
+    diagnostic: str = ""
+    attempt: Attempt | None = None
+    verification: Verification | None = None
+
+    def fields(self) -> dict[str, str | int | None]:
+        attempt = self.attempt
+        verification = self.verification
+        identity = verification.identity if verification is not None else None
+        return {
+            "outcome": self.outcome,
+            "machine_id": attempt.machine_id if attempt is not None else None,
+            "service_id": attempt.service_id if attempt is not None else None,
+            "request_id": attempt.request_id if attempt is not None else None,
+            "operation_id": identity.operation_id if identity is not None else None,
+            "run_id": identity.run_id if identity is not None else None,
+            "expected_lines": verification.expected_lines if verification is not None else None,
+            "completed_lines": verification.completed_lines if verification is not None else None,
+            "controller_state": verification.controller_state if verification is not None else None,
+            "alarm": verification.alarm if verification is not None else None,
+        }
+
+
+def _object(value: object) -> dict[str, object]:
+    return value if isinstance(value, dict) else {}
+
+
+def _read_object(raw: str) -> dict[str, object]:
+    value: object = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("Expected a JSON object")
+    return value
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _service_id(reply: dict[str, object]) -> str | None:
+    if _count(reply.get("schema_version")) == SENDER_SCHEMA_VERSION:
+        return _text(reply.get("service_id"))
+    return None
+
+
+def _reason(reply: dict[str, object], default: str) -> str:
+    return _text(reply.get("reason")) or default
+
+
+def _prepare_attempt(endpoint: SenderEndpoint, approval: PartApproval) -> Attempt:
+    review = approval.reviewed_part
+    status = endpoint.call("status")
+    service_id = _service_id(status)
+    state = _object(status.get("state"))
+    controller = _object(state.get("controller"))
+    if service_id is None or status.get("outcome") != "completed":
+        raise ValueError("Sender status did not identify a live service")
+    if state.get("machine_id") != review.machine_id:
+        raise ValueError("Sender machine ID does not match the approved target")
+    if (
+        state.get("connection") != "ready"
+        or controller.get("fresh") is not True
+        or controller.get("state") != "Idle"
+        or "alarm" not in state
+        or state["alarm"] is not None
+    ):
+        raise ValueError("Submission requires a ready Sender with fresh Idle and no alarm")
+    before = endpoint.call("events", "--after", "0")
+    cursor = _count(before.get("current_sequence"))
+    if _service_id(before) != service_id or before.get("outcome") != "completed" or cursor is None:
+        raise ValueError("Sender event cursor was unavailable or the service changed")
+    return Attempt(
+        review.approval_id,
+        service_id,
+        review.machine_id,
+        str(endpoint.socket),
+        review.program_sha256,
+        cursor,
+    )
+
+
+def _attempt_dir(revision: Path) -> Path:
+    return revision / "submission"
+
+
+def _save_json(path: Path, record: dict[str, object]) -> None:
+    # Atomic replacement lets reconciliation read independently of the sending process.
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(record, stream)
+            stream.flush()
+            fsync(stream.fileno())
+        except (OSError, ValueError):
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        temporary.replace(path)
+        _sync_directory(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _read_attempt(directory: Path) -> Attempt:
+    record = _read_object((directory / "request.json").read_text(encoding="utf-8"))
+    request = _text(record.get("request_id"))
+    service = _text(record.get("service_id"))
+    machine = _text(record.get("machine_id"))
+    socket = _text(record.get("socket"))
+    digest = _text(record.get("program_sha256"))
+    cursor = _count(record.get("event_cursor"))
+    if not request or not service or not machine or not socket or not digest or cursor is None:
+        raise ValueError("Submission record is incomplete")
+    if not Path(socket).is_absolute():
+        raise ValueError("Submission record does not name an absolute Sender socket path")
+    return Attempt(request, service, machine, socket, digest, cursor)
+
+
+def _sync_directory(path: Path) -> None:
+    descriptor = open_fd(path, O_RDONLY)
+    try:
+        fsync(descriptor)
+    finally:
+        close(descriptor)
+
+
+def _stage(revision: Path, program: bytes, attempt: Attempt) -> Path:
+    directory = _attempt_dir(revision)
+    with TemporaryDirectory(prefix=".submission-", dir=revision) as workspace:
+        temporary = Path(workspace)
+        staged = temporary / "program.nc"
+        with staged.open("xb") as stream:
+            staged.chmod(0o400)
+            stream.write(program)
+            stream.flush()
+            fsync(stream.fileno())
+        _save_json(temporary / "request.json", asdict(attempt))
+        try:
+            # A concurrent sender can only install a nonempty directory at this path.
+            temporary.rename(directory)
+        except OSError as error:
+            if directory.exists():
+                raise ValueError(
+                    "This revision already has a submission record; use reconcile"
+                ) from error
+            raise
+        _sync_directory(revision)
+    return directory / "program.nc"
+
+
+def _verify_reply(
+    attempt: Attempt, reply: dict[str, object], expected: OperationIdentity | None = None
+) -> Submission:
+    if _service_id(reply) != attempt.service_id:
+        return Submission(VerificationOutcome.UNCERTAIN, "Sender service identity changed", attempt)
+    operation = _text(reply.get("operation_id"))
+    if operation is None and expected is None and reply.get("request_id") is None:
+        outcome = reply.get("outcome")
+        if outcome in _REJECTED:
+            return Submission(
+                VerificationOutcome.REJECTED, _reason(reply, "Sender rejected the job"), attempt
+            )
+        if outcome in _FAILED:
+            return Submission(
+                VerificationOutcome.FAILED,
+                _reason(reply, "Sender could not start the job"),
+                attempt,
+            )
+    if (
+        operation is None
+        or reply.get("run_id") != operation
+        or reply.get("request_id") != attempt.request_id
+        or reply.get("command") != "run"
+        or (expected is not None and operation != expected.operation_id)
+    ):
+        return Submission(
+            VerificationOutcome.UNCERTAIN, "Sender reply did not identify this submission", attempt
+        )
+    identity = OperationIdentity(attempt.service_id, operation, operation)
+    verification = verify_part(json.dumps(reply), identity)
+    return Submission(verification.outcome, verification.diagnostic, attempt, verification)
+
+
+def _read_operation(endpoint: SenderEndpoint, current: Submission, directory: Path) -> Submission:
+    attempt, verification = current.attempt, current.verification
+    assert attempt is not None and verification is not None
+    identity = verification.identity
+    try:
+        reply = endpoint.call("operation", identity.operation_id)
+        report = _verify_reply(attempt, reply, identity)
+        if report.outcome in (
+            VerificationOutcome.COMPLETED,
+            VerificationOutcome.FAILED,
+            VerificationOutcome.REJECTED,
+        ):
+            _save_json(directory / _TERMINAL, reply)
+        return (
+            report
+            if report.verification is not None
+            else replace(report, verification=verification)
+        )
+    except (OSError, ValueError) as error:
+        return replace(current, outcome=VerificationOutcome.UNCERTAIN, diagnostic=str(error))
+
+
+def send_part(
+    result: CompileResult,
+    approval: PartApproval | None,
+    endpoint: SenderEndpoint,
+    *,
+    wait_seconds: float,
+) -> Submission:
+    if approval is None:
+        return Submission(VerificationOutcome.REJECTED, "Approval is missing or no longer matches")
+    if not isfinite(wait_seconds) or wait_seconds < 0:
+        return Submission(
+            VerificationOutcome.REJECTED, "Wait duration must be finite and nonnegative"
+        )
+    review = approval.reviewed_part
+    try:
+        if not approval_matches(approval, result, review.machine_id):
+            raise ValueError(
+                "Approval does not match this revision, target, mode, or artifact bytes"
+            )
+        if _attempt_dir(review.revision).exists():
+            raise ValueError("This revision already has a submission record; use reconcile")
+        program = review.program.read_bytes()
+        if sha256(program).hexdigest() != review.program_sha256:
+            raise ValueError("Program changed after review; compile and review it again")
+        attempt = _prepare_attempt(endpoint, approval)
+        if not approval_matches(approval, result, review.machine_id):
+            raise ValueError("An artifact changed before staging; compile and review it again")
+        staged = _stage(review.revision, program, attempt)
+    except (OSError, ValueError) as error:
+        return Submission(VerificationOutcome.REJECTED, str(error))
+
+    directory = staged.parent
+    report = Submission(VerificationOutcome.UNCERTAIN, attempt=attempt)
+    try:
+        reply = endpoint.call(
+            "run",
+            str(staged),
+            "--submit",
+            "--service-id",
+            attempt.service_id,
+            "--request-id",
+            attempt.request_id,
+        )
+        report = _verify_reply(attempt, reply)
+        if report.verification is not None or report.outcome in (
+            VerificationOutcome.FAILED,
+            VerificationOutcome.REJECTED,
+        ):
+            _save_json(directory / _RECEIPT, reply)
+    except (OSError, ValueError, KeyboardInterrupt) as error:
+        diagnostic = str(error) or "Interrupted during Sender submission"
+        return replace(
+            report, outcome=VerificationOutcome.UNCERTAIN, diagnostic=f"{diagnostic}; use reconcile"
+        )
+
+    if report.outcome is not VerificationOutcome.PENDING or wait_seconds == 0:
+        return report
+    deadline = monotonic() + wait_seconds
+    try:
+        while monotonic() < deadline:
+            report = _read_operation(endpoint, report, directory)
+            if report.outcome is not VerificationOutcome.PENDING:
+                return report
+            sleep(min(_POLL_SECONDS, max(0, deadline - monotonic())))
+    except KeyboardInterrupt:
+        pass
+    return replace(
+        report,
+        outcome=VerificationOutcome.UNCERTAIN,
+        diagnostic="Sender wait ended before confirmed completion; use reconcile",
+    )
+
+
+def _find_receipt(endpoint: SenderEndpoint, attempt: Attempt) -> dict[str, object]:
+    cursor = attempt.event_cursor
+    for _ in range(_MAX_EVENT_PAGES):
+        reply = endpoint.call("events", "--after", str(cursor))
+        if _service_id(reply) != attempt.service_id or reply.get("gap") is not False:
+            raise ValueError(
+                "Sender restarted or its event history expired; inspect the run journal"
+            )
+        events = reply.get("events")
+        if not isinstance(events, list):
+            raise ValueError("Sender returned invalid event history")
+        for entry in events:
+            event = _object(entry)
+            payload = _object(event.get("payload"))
+            if event.get("type") == "operation" and payload.get("request_id") == attempt.request_id:
+                return payload
+        after = _count(reply.get("next_after"))
+        current = _count(reply.get("current_sequence"))
+        if after is None or current is None or after <= cursor or after >= current:
+            break
+        cursor = after
+    raise ValueError(
+        "No matching Sender operation was observed; inspect the status and run journal"
+    )
+
+
+def reconcile_part(revision: Path, executable: Path) -> Submission:
+    directory = _attempt_dir(revision)
+    try:
+        attempt = _read_attempt(directory)
+    except (OSError, ValueError, RecursionError) as error:
+        return Submission(VerificationOutcome.UNCERTAIN, f"Cannot read submission record: {error}")
+    endpoint = SenderEndpoint(executable, Path(attempt.socket))
+    try:
+        terminal = directory / _TERMINAL
+        if terminal.exists():
+            return _verify_reply(attempt, _read_object(terminal.read_text(encoding="utf-8")))
+        receipt = directory / _RECEIPT
+        recovered = not receipt.exists()
+        if recovered:
+            reply = _find_receipt(endpoint, attempt)
+        else:
+            reply = _read_object(receipt.read_text(encoding="utf-8"))
+        report = _verify_reply(attempt, reply)
+        if recovered and report.verification is not None:
+            try:
+                _save_json(receipt, reply)
+            except OSError as error:
+                logger.warning("Could not save the recovered Sender receipt: %s", error)
+        if report.verification is not None and report.outcome in (
+            VerificationOutcome.PENDING,
+            VerificationOutcome.UNCERTAIN,
+        ):
+            return _read_operation(endpoint, report, directory)
+        return report
+    except (OSError, ValueError, RecursionError, KeyboardInterrupt) as error:
+        return Submission(
+            VerificationOutcome.UNCERTAIN, str(error) or "Interrupted while reconciling", attempt
+        )

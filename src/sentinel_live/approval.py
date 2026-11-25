@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from pathlib import Path
 
 from sentinel_live.compile import CompileOutcome, CompileResult
@@ -20,13 +21,31 @@ class ReviewedPart:
     machine_profile: str | None = None
     machine_profile_sha256: str | None = None
 
+    def fields(self) -> dict[str, str | None]:
+        return {
+            "revision": str(self.revision),
+            "program": str(self.program),
+            "blueprint": str(self.blueprint),
+            "machine_id": self.machine_id,
+            "mode": self.mode,
+            "program_sha256": self.program_sha256,
+            "blueprint_sha256": self.blueprint_sha256,
+            "machine_profile": self.machine_profile,
+            "machine_profile_sha256": self.machine_profile_sha256,
+        }
+
+    @property
+    def approval_id(self) -> str:
+        encoded = json.dumps(self.fields(), sort_keys=True, separators=(",", ":")).encode()
+        return sha256(encoded).hexdigest()
+
 
 @dataclass(frozen=True)
 class PartApproval:
     reviewed_part: ReviewedPart
 
 
-def _digest(path: Path) -> str:
+def artifact_sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
 
@@ -51,8 +70,8 @@ def prepare_review(result: CompileResult, machine_id: str) -> ReviewedPart:
         blueprint,
         machine_id,
         result.mode,
-        _digest(program),
-        _digest(blueprint),
+        artifact_sha256(program),
+        artifact_sha256(blueprint),
         result.machine_profile,
         result.machine_profile_sha256,
     )

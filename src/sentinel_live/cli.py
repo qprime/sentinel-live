@@ -3,14 +3,18 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 
+from sentinel_live.approval import confirm_review, prepare_review
 from sentinel_live.commands import load_commands
 from sentinel_live.compile import CompileConfig, CompileOutcome, PlotOptions, compile_pml
 from sentinel_live.feasibility import FeasibilityOutcome, PartRequest, check_part
 from sentinel_live.machine_registry import MachineSelection
 from sentinel_live.modes import PartMode
+from sentinel_live.revision import load_compile, record_compile
 from sentinel_live.shop import Bounds, read_setup
+from sentinel_live.submit import SenderEndpoint, Submission, reconcile_part, send_part
 from sentinel_live.verify import (
     OperationIdentity,
     Verification,
@@ -36,6 +40,16 @@ def _compile(args: argparse.Namespace) -> int:
     )
     config = CompileConfig(args.mill_ui, args.python, args.jobs, args.machine, selection)
     result = compile_pml(args.input, config, plot=plot)
+    try:
+        record_compile(result)
+    except OSError as error:
+        result = replace(
+            result,
+            outcome=CompileOutcome.ERROR,
+            programs=(),
+            blueprints=(),
+            diagnostic=f"Could not record the compile revision: {error}",
+        )
     if result.stderr.strip():
         logger.warning("%s", result.stderr.rstrip())
     if result.diagnostic:
@@ -49,6 +63,7 @@ def _compile(args: argparse.Namespace) -> int:
                 "machine_id": result.machine_id,
                 "machine_profile": result.machine_profile,
                 "machine_profile_sha256": result.machine_profile_sha256,
+                "revision": str(result.output_dir.parent) if result.output_dir else None,
                 "output_dir": str(result.output_dir) if result.output_dir is not None else None,
                 "programs": [str(path) for path in result.programs],
                 "blueprints": [str(path) for path in result.blueprints],
@@ -60,6 +75,67 @@ def _compile(args: argparse.Namespace) -> int:
     if result.outcome is CompileOutcome.DESIGN_REJECTED:
         return 3
     return int(result.outcome is not CompileOutcome.READY)
+
+
+def _review(args: argparse.Namespace) -> int:
+    try:
+        review = prepare_review(load_compile(args.revision), args.machine_id)
+    except (OSError, ValueError, RecursionError) as error:
+        logger.warning("%s", error)
+        print(json.dumps({"step": "review", "outcome": "rejected"}, separators=(",", ":")))
+        return 1
+    print(
+        json.dumps(
+            {
+                "step": "review",
+                "outcome": "ready",
+                **review.fields(),
+                "approval_id": review.approval_id,
+            },
+            separators=(",", ":"),
+        )
+    )
+    return 0
+
+
+def _sender_executable(path: Path | None) -> Path:
+    return path.expanduser().absolute() if path is not None else Path("sentinel-sender")
+
+
+def _submission_result(step: str, revision: Path, report: Submission) -> int:
+    if report.diagnostic:
+        logger.warning("%s", report.diagnostic)
+    print(
+        json.dumps(
+            {"step": step, "revision": str(revision), **report.fields()}, separators=(",", ":")
+        )
+    )
+    if report.outcome is VerificationOutcome.PENDING:
+        return 4
+    return int(report.outcome is not VerificationOutcome.COMPLETED)
+
+
+def _send(args: argparse.Namespace) -> int:
+    revision = args.revision.resolve()
+    try:
+        if args.approve is None:
+            raise ValueError("Explicit approval of the reviewed revision is required")
+        result = load_compile(revision)
+        review = prepare_review(result, args.machine_id)
+        approval = confirm_review(review, approved=args.approve == review.approval_id)
+        endpoint = SenderEndpoint(
+            _sender_executable(args.sender), args.socket.expanduser().absolute()
+        )
+        report = send_part(result, approval, endpoint, wait_seconds=args.wait_seconds)
+    except (OSError, ValueError, RecursionError) as error:
+        report = Submission(VerificationOutcome.REJECTED, str(error))
+    return _submission_result("send", revision, report)
+
+
+def _reconcile(args: argparse.Namespace) -> int:
+    revision = args.revision.resolve()
+    report = reconcile_part(revision, _sender_executable(args.sender))
+    return _submission_result("reconcile", revision, report)
 
 
 def _verify(args: argparse.Namespace) -> int:
@@ -118,6 +194,27 @@ def _parser() -> argparse.ArgumentParser:
     compile_parser.add_argument("--plot-stroke-width", type=float)
     compile_parser.add_argument("--plot-svg-stroke")
     compile_parser.set_defaults(handler=_compile)
+
+    review_parser = commands.add_parser("review", help="Identify the exact artifacts for review")
+    review_parser.add_argument("revision", type=Path)
+    review_parser.add_argument("--machine-id", required=True)
+    review_parser.set_defaults(handler=_review)
+
+    send_parser = commands.add_parser("send", help="Submit an explicitly approved compile revision")
+    send_parser.add_argument("revision", type=Path)
+    send_parser.add_argument("--machine-id", required=True)
+    send_parser.add_argument("--approve", metavar="APPROVAL_ID")
+    send_parser.add_argument("--socket", type=Path, required=True)
+    send_parser.add_argument("--sender", type=Path)
+    send_parser.add_argument("--wait-seconds", type=float, default=30)
+    send_parser.set_defaults(handler=_send)
+
+    reconcile_parser = commands.add_parser(
+        "reconcile", help="Read the result of a prior submission"
+    )
+    reconcile_parser.add_argument("revision", type=Path)
+    reconcile_parser.add_argument("--sender", type=Path)
+    reconcile_parser.set_defaults(handler=_reconcile)
 
     verify_parser = commands.add_parser("verify", help="Verify a saved operation reply")
     verify_parser.add_argument("reply", type=Path)
