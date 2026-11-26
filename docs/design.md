@@ -94,6 +94,7 @@ The operator explicitly approves the compiled blueprint before Live can submit i
 | 1 | Interpret | The conversational agent supplies PML or selects a machine command | Provided by the agent host |
 | 2 | Feasibility check | Check requested XY bounds against a saved shop setup | [#11](https://github.com/qprime/sentinel-live/issues/11) |
 | 4 | Compile glue | Allocate a revision workspace, invoke mill_ui, and return its artifacts or diagnostics | [#2](https://github.com/qprime/sentinel-live/issues/2) |
+| — | Material layout preview | Render the compiled plot over the configured travel and usable material bounds | [#17](https://github.com/qprime/sentinel-live/issues/17) |
 | — | Approve | Record approval of the exact reviewed artifacts, output mode, and target machine | Enforced at part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). |
 | — | Command list | Shared validation for direct machine commands | Packaged command names, arguments, allowed states, and completion evidence. |
 | 6 | Send glue | Enforce part approval and command state requirements, then invoke SentinelSender | Part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). [Homing](https://github.com/qprime/sentinel-live/issues/9), [jog and work zero](https://github.com/qprime/sentinel-live/issues/15). |
@@ -185,6 +186,42 @@ until the operator touches off the current tool.
 On verified activation, Live can apply the stock, fixtures, and observed XY
 to a shop snapshot for the same machine. When fixtures are unspecified,
 their locations remain unknown in the updated snapshot.
+
+## Material layout preview
+
+A compile with `--shop-setup` or `--work-setup` requests a preview for the
+registry machine selected with `--machine-registry` and `--machine-id`. An
+explicit shop snapshot supplies machine-frame travel, work-frame usable
+material bounds, and the work origin in machine coordinates. Live reports
+missing or stale observations, or a machine identity mismatch, as
+unavailable. A named work setup supplies its saved G54 origin and usable
+bounds for that machine. Live uses the installation's verified generated
+motion bounds in the catalog when recorded. It falls back to the selected
+model's configured mill_ui XY travel and labels that outline accordingly.
+
+Subtract the recorded origin from the machine-frame travel bounds. Draw
+travel, usable material, and compiled contour with a common XY scale. The
+millimeter grid occupies the usable material area. The origin marker and
+positive X and Y arrows identify the work frame. The renderer reads
+millimeter coordinates from the polygon or circle in the matching mill_ui
+plot SVG. The SVG's group transform flips Y for standalone display. Live
+projects those G54 coordinates into the composed PNG with positive Y up.
+
+Live saves a complete `preview.png` in the private compile revision
+directory and reports one `preview` object in the compile result. For a
+ready preview the object contains `outcome: "ready"` and its PNG path. For
+unavailable geometry or setup it contains `outcome: "unavailable"`,
+`png: null`, and a diagnostic. A failed compiler invocation also yields an
+unavailable preview if preview was requested. The compile outcome still
+describes the compiler and its review artifacts. Each recompile creates a
+new revision and preview. Use the compiled SVG and program from that
+revision for job approval and submission.
+
+The first geometry input is a fixed-Z plot. Top-down carve geometry can
+use the layout once mill_ui provides geometry in the work coordinate
+frame. The PNG and availability result form the handoff for publication.
+[Renderer issue](https://github.com/qprime/sentinel-live/issues/17) ·
+[Preview publication issue](https://github.com/qprime/sentinel-live/issues/18)
 
 ## The mill_ui compile contract
 

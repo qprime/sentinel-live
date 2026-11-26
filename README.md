@@ -40,6 +40,35 @@ For a managed marker plot, add `--managed marker --entry-x X --entry-y Y --retra
 
 Use `sentinel-live verify --help` for saved Sender JSON replies and `sentinel-live check-command --help` for checks against a saved status reply. `check-part` accepts a [saved shop snapshot](docs/design.md#shop-setup-and-early-feasibility) and XY bounds in work coordinates. These commands operate on local files.
 
+## Preview the material layout
+
+Compile for the installed machine and pass a material setup to save a
+`preview.png` with that compile revision. The Genmitsu whiteboard uses the
+named setup created in [Save and reuse a work setup](#save-and-reuse-a-work-setup).
+
+```sh
+sentinel-live compile part.pml.yml --plot --mill-ui ~/Code/mill_ui \
+  --python ~/Code/mill_ui/.venv/bin/python --jobs ./jobs \
+  --machine-registry ~/Code/tennecnc-machines/machines.toml \
+  --machine-id genmitsu-4040 --work-setup whiteboard
+```
+
+For a one-off material setup, use `--shop-setup PATH` with the selected
+machine's XY bounds, the usable material bounds in work millimeters, and the
+work origin in machine millimeters. Keep sheet dimensions and any required
+thickness in the job's PML. Use `--setups PATH` to read a named setup from an
+alternate location. [Shop snapshot fields](docs/design.md#shop-setup-and-early-feasibility)
+
+The machine profile must match the digest recorded in the registry. Set
+`MILL_UI_MACHINES_DIR` to a machines directory with the registry-pinned
+profile if your mill_ui checkout has a different revision.
+[Machine selection contract](docs/contracts/first-plot.md#machine-selection)
+
+The compile result includes `preview.outcome` and `preview.png` when a preview
+was requested. Each successful recompile draws the updated placement. If Live
+reports `preview.outcome` as `unavailable`, see `preview.diagnostic` for the
+missing input. [Preview contract](docs/design.md#material-layout-preview)
+
 ## Direct machine commands
 
 For an explicit setup request against a local simulator, home the machine and

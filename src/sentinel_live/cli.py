@@ -8,13 +8,20 @@ from pathlib import Path, PurePosixPath
 
 from sentinel_live.approval import MarkerRun, confirm_review, prepare_review
 from sentinel_live.commands import CommandArguments, load_commands
-from sentinel_live.compile import CompileConfig, CompileOutcome, PlotOptions, compile_pml
+from sentinel_live.compile import (
+    CompileConfig,
+    CompileOutcome,
+    CompileResult,
+    PlotOptions,
+    compile_pml,
+)
 from sentinel_live.dispatch import DispatchResult, dispatch_command
 from sentinel_live.feasibility import FeasibilityOutcome, PartRequest, check_part
-from sentinel_live.machine_registry import MachineSelection
+from sentinel_live.machine_registry import MachineSelection, PlanningProfile, load_preview_travel
 from sentinel_live.modes import PartMode
+from sentinel_live.preview import PROFILE_TRAVEL_LABEL, TRAVEL_LABEL, PreviewSetup, render_preview
 from sentinel_live.revision import load_compile, record_compile
-from sentinel_live.shop import Bounds, read_setup, write_setup
+from sentinel_live.shop import Bounds, Machine, read_setup, write_setup
 from sentinel_live.ssh_sender import SshSender
 from sentinel_live.submit import SenderEndpoint, Submission, reconcile_part, send_part
 from sentinel_live.verify import (
@@ -59,6 +66,9 @@ def _compile(args: argparse.Namespace) -> int:
         logger.warning("%s", result.stderr.rstrip())
     if result.diagnostic:
         logger.warning("%s", result.diagnostic)
+    preview_fields = {}
+    if args.shop_setup is not None or args.work_setup is not None:
+        preview_fields["preview"] = _compile_preview(args, result, selection)
     print(
         json.dumps(
             {
@@ -73,6 +83,7 @@ def _compile(args: argparse.Namespace) -> int:
                 "programs": [str(path) for path in result.programs],
                 "blueprints": [str(path) for path in result.blueprints],
                 "returncode": result.returncode,
+                **preview_fields,
             },
             separators=(",", ":"),
         )
@@ -80,6 +91,50 @@ def _compile(args: argparse.Namespace) -> int:
     if result.outcome is CompileOutcome.DESIGN_REJECTED:
         return 3
     return int(result.outcome is not CompileOutcome.READY)
+
+
+def _compile_preview(
+    args: argparse.Namespace, result: CompileResult, selection: MachineSelection | None
+) -> dict[str, str | None]:
+    try:
+        if result.outcome is not CompileOutcome.READY or result.output_dir is None:
+            raise ValueError(
+                result.diagnostic or "A successful compile is required for the preview"
+            )
+        if result.mode is not PartMode.PLOT:
+            raise ValueError("Top-down work-coordinate geometry is currently available for plots")
+        if selection is None:
+            raise ValueError("Preview requires --machine-registry and --machine-id")
+        setup = _preview_setup(args, result, selection)
+        png = result.output_dir.parent / "preview.png"
+        render_preview(result.blueprints[0], png, setup)
+    except (ValueError, OSError, ArithmeticError, RecursionError) as error:
+        diagnostic = str(error)
+        logger.warning("Preview unavailable: %s", diagnostic)
+        return {"outcome": "unavailable", "png": None, "diagnostic": diagnostic}
+    return {"outcome": "ready", "png": str(png), "diagnostic": None}
+
+
+def _preview_setup(
+    args: argparse.Namespace, result: CompileResult, selection: MachineSelection
+) -> PreviewSetup:
+    if args.shop_setup is not None:
+        return PreviewSetup.from_shop(read_setup(args.shop_setup), selection.machine_id)
+    key = WorkSetupKey(args.setups, selection.machine_id, args.work_setup)
+    try:
+        saved = key.load()
+    except FileNotFoundError as error:
+        raise ValueError(
+            f"Save work setup {key.name!r} for {key.machine_id!r} or select an existing setup"
+        ) from error
+    assert result.machine_profile is not None and result.machine_profile_sha256 is not None
+    travel = load_preview_travel(
+        selection, PlanningProfile(result.machine_profile, result.machine_profile_sha256)
+    )
+    label = PROFILE_TRAVEL_LABEL if travel.from_profile else TRAVEL_LABEL
+    return PreviewSetup(
+        Machine(selection.machine_id, travel.bounds), saved.stock, saved.origin, label
+    )
 
 
 def _marker_run(args: argparse.Namespace) -> MarkerRun | None:
@@ -383,6 +438,10 @@ def _parser() -> argparse.ArgumentParser:
     compile_parser.add_argument("--plot", action="store_true")
     compile_parser.add_argument("--plot-stroke-width", type=float)
     compile_parser.add_argument("--plot-svg-stroke")
+    setup = compile_parser.add_mutually_exclusive_group()
+    setup.add_argument("--shop-setup", type=Path, help="Render using this shop snapshot")
+    setup.add_argument("--work-setup", help="Render using a named setup for the selected machine")
+    compile_parser.add_argument("--setups", type=Path, default=work_setup_root())
     compile_parser.set_defaults(handler=_compile)
 
     review_parser = commands.add_parser("review", help="Identify the exact artifacts for review")

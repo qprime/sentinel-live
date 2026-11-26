@@ -7,12 +7,28 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
+from PIL import Image, ImageColor
 
 from sentinel_live.approval import approval_matches, confirm_review, prepare_review
 from sentinel_live.cli import main
 from sentinel_live.compile import CompileConfig, CompileOutcome, PlotOptions, compile_pml
-from sentinel_live.machine_registry import MachineSelection
+from sentinel_live.machine_registry import (
+    MachineSelection,
+    load_planning_profile,
+    load_preview_travel,
+)
 from sentinel_live.modes import PartMode
+from sentinel_live.preview import _CONTOUR, _GRID, _ORIGIN, _TRAVEL, _TRAVEL_EDGE
+from sentinel_live.shop import (
+    Bounds,
+    Machine,
+    Observation,
+    Point,
+    SetupSource,
+    ShopSetup,
+    write_setup,
+)
+from sentinel_live.work_setup import WorkSetup, WorkSetupKey
 
 COMPILER = """
 import argparse
@@ -43,6 +59,10 @@ if args.plot and case in ("plot-compiler", "genmitsu-plot"):
     (args.out / "part.plot.svg").write_text(
         f"<svg stroke-width='{args.plot_stroke_width}' id='{args.plot_svg_stroke}'/>"
     )
+    sys.exit(0)
+if args.plot and case.startswith("layout:"):
+    (args.out / "part.plot.nc").write_text("G21\\nG90\\nG54\\nM2\\n")
+    (args.out / "part.plot.svg").write_text(case.removeprefix("layout:"))
     sys.exit(0)
 if case != "no-program":
     (args.out / "program.nc").write_text("" if case == "empty" else "G1 X2")
@@ -283,3 +303,167 @@ def test_registry_plot_checks_profile_and_binds_review_to_physical_machine(
     assert rejected.outcome is CompileOutcome.ERROR
     assert "differs from the registry" in rejected.diagnostic
     assert rejected.output_dir is None
+
+
+_PREVIEW_MACHINE = "lab-genmitsu"
+_PREVIEW_TRAVEL = Bounds(0, 0, 500, 286)
+_PREVIEW_STOCK = Bounds(-25, -20, 190, 170)
+_PREVIEW_ORIGIN = Point(75, 50)
+
+
+def _plot_svg(shape: str) -> str:
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -6 280 306">'
+        '<g transform="translate(0,300.0) scale(1,-1)" stroke-width="1" fill="none">'
+        f'{shape}</g><text y="-4">Start G54</text></svg>'
+    )
+
+
+@pytest.fixture
+def preview_args(workspace: tuple[Path, CompileConfig]) -> list[str]:
+    source, config = workspace
+    profiles = config.mill_ui_root / "machines" / "cnc"
+    profiles.mkdir(parents=True)
+    profile = profiles / "genmitsu_4040_pro.yml"
+    profile.write_text("name: test machine\n")
+    registry = source.parent / "machines.toml"
+    registry.write_text(
+        f"schema_version = 1\n[models.genmitsu_4040_pro]\n"
+        f'profile_sha256 = "{sha256(profile.read_bytes()).hexdigest()}"\n'
+        "[models.genmitsu_4040_pro.mill_ui.envelope]\n"
+        "x_min = 0\ny_min = 0\nx_max = 510\ny_max = 290\n"
+        f'\n[machines.{_PREVIEW_MACHINE}]\nmodel = "genmitsu_4040_pro"\n'
+        f"\n[machines.{_PREVIEW_MACHINE}.sender]\n"
+        "generated_motion_bounds_verified = true\n"
+        "generated_motion_bounds_mm = { x_min = 0, y_min = 0, x_max = 500, y_max = 286 }\n"
+    )
+    return [
+        "compile",
+        str(source),
+        "--mill-ui",
+        str(config.mill_ui_root),
+        "--python",
+        str(config.python),
+        "--jobs",
+        str(config.jobs_root),
+        "--plot",
+        "--machine-registry",
+        str(registry),
+        "--machine-id",
+        _PREVIEW_MACHINE,
+    ]
+
+
+def test_compile_previews_the_named_setup_and_revised_plot(
+    preview_args: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = WorkSetupKey(tmp_path, _PREVIEW_MACHINE, "whiteboard")
+    key.save(WorkSetup(_PREVIEW_MACHINE, key.name, _PREVIEW_ORIGIN, _PREVIEW_STOCK))
+    args = [*preview_args, "--work-setup", key.name, "--setups", str(tmp_path)]
+    source = Path(args[1])
+    source.write_text("layout:" + _plot_svg('<polygon points="30,40 50,40 50,65 30,65"/>'))
+
+    assert main(args) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["preview"]["outcome"] == "ready"
+    first_png = Path(first["preview"]["png"])
+    assert first_png == Path(first["revision"]) / "preview.png"
+    with Image.open(first_png) as image:
+        assert image.format == "PNG"
+        assert image.size == (1920, 1080)
+        # The 286 mm travel fits in 858 pixels. With the offset G54 origin,
+        # work (0, 0) lands at (435, 840), with +Y up at 3 pixels per mm.
+        assert image.getpixel((210, 132)) == ImageColor.getrgb(_TRAVEL_EDGE)
+        assert image.getpixel((435, 840)) == ImageColor.getrgb(_ORIGIN)
+        assert image.getpixel((435, 798)) == ImageColor.getrgb(_ORIGIN)
+        assert image.getpixel((475, 840)) == ImageColor.getrgb(_ORIGIN)
+        assert image.getpixel((585, 375)) == ImageColor.getrgb(_GRID)
+        assert image.getpixel((585, 250)) == ImageColor.getrgb(_TRAVEL)
+        assert image.getpixel((555, 720)) == ImageColor.getrgb(_CONTOUR)
+
+    source.write_text("layout:" + _plot_svg('<polygon points="70,80 90,80 90,105 70,105"/>'))
+    assert main(args) == 0
+    revised = json.loads(capsys.readouterr().out)
+    revised_png = Path(revised["preview"]["png"])
+    assert revised["revision"] != first["revision"]
+    assert revised_png == Path(revised["revision"]) / "preview.png"
+    with Image.open(revised_png) as image:
+        assert image.getpixel((555, 720)) != ImageColor.getrgb(_CONTOUR)
+        assert image.getpixel((675, 600)) == ImageColor.getrgb(_CONTOUR)
+    assert first_png.is_file()
+
+    source.write_text("reject")
+    assert main(args) == 3
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["preview"]["outcome"] == "unavailable"
+    assert failed["preview"]["png"] is None
+    assert not (Path(failed["revision"]) / "preview.png").exists()
+
+
+def test_compile_previews_a_circle_using_the_shop_snapshot(
+    preview_args: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = Path(preview_args[1])
+    source.write_text("layout:" + _plot_svg('<circle cx="40" cy="50" r="10"/>'))
+    snapshot = tmp_path / "shop.json"
+    setup = ShopSetup(
+        machine=Observation(Machine(_PREVIEW_MACHINE, _PREVIEW_TRAVEL), SetupSource.CONFIGURATION),
+        stock=Observation(_PREVIEW_STOCK, SetupSource.OPERATOR),
+        work_zero=Observation(_PREVIEW_ORIGIN, SetupSource.CONTROLLER),
+    )
+    write_setup(snapshot, setup)
+    args = [*preview_args, "--shop-setup", str(snapshot)]
+    assert main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    with Image.open(result["preview"]["png"]) as image:
+        assert image.getpixel((555, 660)) == ImageColor.getrgb(_CONTOUR)
+        assert image.getpixel((555, 690)) != ImageColor.getrgb(_CONTOUR)
+
+    write_setup(snapshot, replace(setup, stock=None))
+    assert main(args) == 0
+    missing = json.loads(capsys.readouterr().out)
+    assert missing["preview"] == {
+        "outcome": "unavailable",
+        "png": None,
+        "diagnostic": "Record usable material bounds for the preview",
+    }
+
+    write_setup(
+        snapshot,
+        replace(setup, work_zero=Observation(_PREVIEW_ORIGIN, SetupSource.CONTROLLER, stale=True)),
+    )
+    assert main(args) == 0
+    stale = json.loads(capsys.readouterr().out)
+    assert stale["preview"]["outcome"] == "unavailable"
+    assert "Reconfirm the work origin" in stale["preview"]["diagnostic"]
+
+    write_setup(
+        snapshot,
+        replace(
+            setup,
+            machine=Observation(
+                Machine("wrong-machine", _PREVIEW_TRAVEL), SetupSource.CONFIGURATION
+            ),
+        ),
+    )
+    assert main(args) == 0
+    mismatch = json.loads(capsys.readouterr().out)
+    assert mismatch["preview"]["outcome"] == "unavailable"
+    assert "compiled machine" in mismatch["preview"]["diagnostic"]
+
+    write_setup(snapshot, setup)
+    source.write_text("layout:<svg/>")
+    assert main(args) == 0
+    malformed = json.loads(capsys.readouterr().out)
+    assert malformed["preview"]["outcome"] == "unavailable"
+    assert "one work-coordinate outline" in malformed["preview"]["diagnostic"]
+    assert not (Path(malformed["revision"]) / "preview.png").exists()
+
+
+def test_preview_travel_falls_back_to_the_configured_profile(preview_args: list[str]) -> None:
+    registry = Path(preview_args[preview_args.index("--machine-registry") + 1])
+    registry.write_text(registry.read_text().replace("verified = true", "verified = false"))
+    selection = MachineSelection(registry, _PREVIEW_MACHINE)
+    travel = load_preview_travel(selection, load_planning_profile(selection))
+    assert travel.bounds == Bounds(0, 0, 510, 290)
+    assert travel.from_profile
