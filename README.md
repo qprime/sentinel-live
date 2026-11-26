@@ -117,8 +117,9 @@ selected machine.
 
 ## Save and reuse a work setup
 
-After homing, jog to the marked origin and set work X/Y zero in G54. Save
-the verified origin with usable bounds in work millimeters. For example, a
+For a new setup, home as needed, jog to the chosen material datum, and set
+work X/Y zero in G54. Live reads the verified origin from Sender when you
+save the setup with usable bounds in work millimeters. For example, a
 board whose usable area extends 180 mm in +X and 120 mm in +Y from zero
 uses `--bounds 0 0 180 120`. Negative bounds also work when the chosen datum
 is at a different corner.
@@ -136,11 +137,18 @@ Each machine has its own named records under
 `XDG_STATE_HOME`). Use `--setups PATH` to select another location. Repeating
 `save` updates that named record.
 
-After homing, `activate` checks the current G54 offset. If the offset differs,
-Live reports the observed and expected XY. Run it again with `--restore`
-only after confirming the board is still at its marked position. Sender
-writes and verifies X/Y with the axes stationary. Restore preserves the Z
-offset and requires a fresh Z touch-off for a verified XYZ reference.
+To reuse a setup, confirm the material is still at its saved position and
+use `activate`. A matching G54 XY verifies the existing zero without a
+write or a jog, including after homing. Reuse the established zero for
+subsequent jobs while the setup and Sender's work reference stay valid.
+
+If XY differs, Live reports the observed and expected values. When the
+material is still at its marked position, an explicit `--restore` writes
+the saved XY with the axes stationary and preserves the stored Z offset.
+When the material datum moved, set XY at the new datum and save that
+setup. Touch off Z for a new tool or surface, after an XY change, or when
+Sender needs a fresh Z reference. Use `zero --axis z` to keep the
+established XY zero.
 
 Use `--shop-setup PATH` on `activate` to update a matching shop snapshot for
 `check-part`. Record each fixture keep-out with `--fixture X_MIN Y_MIN X_MAX Y_MAX`,

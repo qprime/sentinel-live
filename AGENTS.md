@@ -3,6 +3,7 @@
 ## Authority
 
 - Follow the user's requirements and established architectural decisions. Raise conflicts or unsafe assumptions before changing an affected design.
+- Before specifying, implementing, or reviewing a change, identify the operator step it affects and who owns the decision. Check Live's handoff against the [component responsibilities](docs/design.md#responsibilities). Raise any transfer of responsibility as a design decision.
 - Start with the [README](README.md) for scope and current status. Read the relevant [design](docs/design.md) and [invariants](docs/invariants/README.md) before changing behavior.
 - Read the [Python convention](conventions/python.md) before editing Python and use it when reviewing the diff. Use the [Markdown convention](conventions/markdown.md) when editing documentation.
 

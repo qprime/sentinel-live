@@ -2,7 +2,7 @@
 
 ## What the application does
 
-A conversational agent interprets an operator's request as one of two inputs.
+Sentinel Live coordinates the operator's CNC workflow from request to result. A conversational agent interprets the request as one of two inputs.
 
 - **A part** → the agent writes PML → mill_ui compiles PML to G-code.
 - **A machine command** → the agent selects an entry from the command list → SentinelSender runs it after Live checks its allowed-from state.
@@ -11,13 +11,18 @@ Interpretation is the only probabilistic step. Compiling, sending, and checking 
 
 Keep spoken replies short, ask one or two questions at a time, and prefer yes/no or a short list of choices. Put detail on screen and summarize changes to already confirmed state.
 
-Shop state persists across the session and records the machine, stock, tool, work zero, and fixtures. The early feasibility check evaluates whether a request is coherent, fits the setup, and is safe. Its planned outcomes are feasible, feasible with assumptions, needs a question, and infeasible. The PML handed to mill_ui describes the grounded request.
+## Responsibilities
+
+- The **operator** chooses the job and physical setup, establishes work zero with Sender, confirms the tool, material, and fixture clearance, and authorizes the operation.
+- **Live** records the setup and checks early fit against the recorded facts. It presents the compiled result in context, binds approval to the exact revision and target, submits the approved job, and correlates the result with Sender's evidence.
+- **Mill UI** resolves the design, plans the tool motion, validates the plan against its inputs, and produces the program and preview.
+- **SentinelSender** admits requests against live machine state, owns controller communication and execution, and reports the observed result.
 
 ## Where to start
 
 | Area | Start here |
 | --- | --- |
-| Request interpretation, feasibility, and shop state | [Pipeline](#the-pipeline-front-to-back) · [Shop setup](#shop-setup-and-early-feasibility) |
+| Operator workflow and shop state | [From material setup to run](#from-material-setup-to-run) · [Shop setup and early feasibility](#shop-setup-and-early-feasibility) |
 | PML, compile results, and artifacts | [mill_ui CLI contract](#the-mill_ui-compile-contract) · [Fixed-Z plotting](#fixed-z-plotting) |
 | First plot handoff and evidence | [First plot integration contract](contracts/first-plot.md) |
 | Job approval, command admission, and submission | [Pipeline](#the-pipeline-front-to-back) and [SentinelSender boundary](#how-live-sits-against-sentinelsender) |
@@ -118,11 +123,6 @@ Live owns these comparisons. It reads the command list or the mill_ui `.nc` arti
 
 ## Ownership
 
-The agent requests semantic operations. Deterministic components own controller
-state, machine state, command validity, execution state, safety constraints,
-telemetry truth, and verification results: they decide whether an operation is
-valid, perform it, observe the result, and report what happened.
-
 The agent and `sentinel-live command NAME --machine-id ID --socket PATH` use
 the same [packaged command list](../src/sentinel_live/commands.toml). Live
 validates the arguments before contacting Sender, then checks the target ID,
@@ -178,14 +178,39 @@ Each bounds record has `x_min_mm`, `y_min_mm`, `x_max_mm`, and `y_max_mm`. Updat
 A [named work setup](../src/sentinel_live/work_setup.py) stores a machine ID,
 a measured G54 machine-frame XY origin, usable work-frame stock bounds, and
 optional fixture keep-outs. The Live CLI keeps the records across sessions,
-keyed by machine and name. Sender supplies fresh G54 evidence after homing
-and owns any explicitly requested offset write and readback. The named
-record stores XY only. A changed offset clears Sender's verified Z reference
-until the operator touches off the current tool.
+keyed by machine and name. Sender verifies the saved G54 XY after homing.
+A match re-establishes verified XY for the session without a write or axis
+motion. A mismatch reports both origins. The operator can explicitly request
+a stationary restore if the material is still at the saved position. If the
+material datum moved, establish and record the new XY zero. A changed XY
+offset requires a fresh Z touch-off. The named record stores XY only.
 
 On verified activation, Live can apply the stock, fixtures, and observed XY
 to a shop snapshot for the same machine. When fixtures are unspecified,
 their locations remain unknown in the updated snapshot.
+
+### From material setup to run
+
+The operator can prepare the material first or start by describing the part.
+Both routes establish the work setup before compiling the job for the machine.
+
+1. Choose the material and its usable bounds within the machine's travel. For
+   new stock, confirm its dimensions, thickness when needed, and the datum
+   for work XY zero. Live captures the origin from Sender after zero is set.
+   A one-off setup can be saved for reuse. A full-area default is a saved
+   setup whose usable material bounds the operator has established.
+2. Establish or verify G54 XY. For a saved setup, confirm the material is at
+   its saved location and activate it. Reuse an established work reference
+   while the physical setup and Sender's verification stay valid. Touch off
+   Z when the tool or surface changes or a fresh Z reference is needed.
+   Confirm fixture clearance for the run.
+3. Have Live compile through mill_ui and show the resulting placement on the
+   material preview.
+4. Ask whether the setup is ready and the operator wants to run the revision
+   shown. An affirmative answer to both authorizes submission of that
+   revision. Live reports the Sender result.
+
+[Approval and submission contract](contracts/first-plot.md#approval-and-submission)
 
 ## Material layout preview
 
