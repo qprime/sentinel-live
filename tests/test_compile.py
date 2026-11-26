@@ -64,7 +64,11 @@ if args.plot and (
     (args.out / "part.plot.nc").write_text("G1 X2")
     svg = (
         case.removeprefix("layout:") if case.startswith("layout:")
-        else f"<svg id='{args.plot_svg_stroke}'/>"
+        else (
+            f'<svg xmlns="http://www.w3.org/2000/svg" id="{args.plot_svg_stroke}">'
+            '<g transform="translate(0,20) scale(1,-1)" stroke-width="1">'
+            '<polyline points="1,2 2,2"/></g></svg>'
+        )
     )
     (args.out / "part.plot.svg").write_text(svg)
     match = re.search(r'points="([-\\d.]+),([-\\d.]+)', svg)
@@ -175,7 +179,7 @@ def test_plot_uses_explicit_compiler_mode_and_matching_outputs(
     assert ready.outcome is CompileOutcome.READY
     assert ready.mode is PartMode.PLOT
     assert ready.machine_profile == "genmitsu_4040_pro"
-    assert ready.blueprints[0].read_text() == "<svg id='chosen-outline'/>"
+    assert 'id="chosen-outline"' in ready.blueprints[0].read_text()
     assert ready.pen_review is not None
     assert ready.pen_review.tool_id == "test-pen"
     assert ready.pen_review.mark_width_mm == 1
@@ -197,7 +201,9 @@ def test_plot_uses_explicit_compiler_mode_and_matching_outputs(
         ({"program": "other.plot.nc"}, "program does not match"),
         ({"preview": "other.plot.svg"}, "preview does not match"),
         ({"entry_xy_mm": [True, 2]}, "finite entry X"),
+        ({"entry_xy_mm": [1, 3]}, "Pen SVG start does not match"),
         ({"mark_width_mm": 0}, "positive mark width"),
+        ({"mark_width_mm": 0.5}, "Pen SVG stroke width does not match"),
         ({"clearance_mm": float("inf")}, "finite clearance"),
         ({"start_z_mm": 1}, "start at work Z zero"),
         ({"work_coordinate_system": "G55"}, "requires G54"),
@@ -229,6 +235,15 @@ def test_plot_requires_an_explicit_profile_before_compiling(
     assert not config.jobs_root.exists()
     with pytest.raises(ValueError, match="nonempty"):
         replace(config, machine_profile=" ")
+
+
+def test_plot_reports_an_svg_encoding_error(workspace: tuple[Path, CompileConfig]) -> None:
+    source, config = workspace
+    config = replace(config, machine_profile="genmitsu_4040_pro")
+    source.write_text('layout:<?xml version="1.0" encoding="unknown-svg-encoding"?><svg/>')
+    result = compile_pml(source, config, plot=PlotOptions("test-pen"))
+    assert result.outcome is CompileOutcome.ERROR
+    assert "Invalid plot SVG" in result.diagnostic
 
 
 def test_plot_approval_binds_the_compiled_profile(workspace: tuple[Path, CompileConfig]) -> None:
@@ -517,8 +532,9 @@ def test_compile_previews_open_and_disconnected_strokes_using_the_shop_snapshot(
 
     write_setup(snapshot, setup)
     source.write_text("layout:<svg/>")
-    assert main(args) == 0
+    assert main(args) == 1
     malformed = json.loads(capsys.readouterr().out)
+    assert malformed["outcome"] == "error"
     assert malformed["preview"]["outcome"] == "unavailable"
     assert "group of work-coordinate strokes" in malformed["preview"]["diagnostic"]
     assert not (Path(malformed["revision"]) / "preview.png").exists()

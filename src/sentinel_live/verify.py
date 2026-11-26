@@ -80,6 +80,7 @@ class Verification:
     final_work: CommandPosition | None = None
 
     def raised_return_fields(self) -> dict[str, object]:
+        """Report the measured return from the matching marker operation."""
         position = self.final_work
         if position is None:
             return {}
@@ -254,20 +255,23 @@ def verify_part(
         ):
             return replace(report, diagnostic="Terminal marker result does not match approval")
         final = _read_position(_object(details.get("final_work")), PositionFrame.WORK)
-        if (
-            final is None
-            or hypot(final.x_mm, final.y_mm) > _MANAGED_XY_TOLERANCE_MM
-            or (
-                final.z_mm < marker_run.retract_z_mm
-                and not isclose(
-                    final.z_mm, marker_run.retract_z_mm, rel_tol=0, abs_tol=_FLOAT_ROUNDOFF_MM
-                )
-            )
+        if final is None:
+            return replace(report, diagnostic="Terminal marker result lacks a final work position")
+        report = replace(report, final_work=final)
+        if final.z_mm < marker_run.retract_z_mm and not isclose(
+            final.z_mm, marker_run.retract_z_mm, rel_tol=0, abs_tol=_FLOAT_ROUNDOFF_MM
         ):
             return replace(
-                report, diagnostic="Terminal marker result lacks a confirmed raised return"
+                report,
+                diagnostic=(
+                    f"Marker returned at work Z {final.z_mm:.12g} mm, "
+                    f"below the approved {marker_run.retract_z_mm:.12g} mm"
+                ),
             )
-        report = replace(report, final_work=final)
+        if hypot(final.x_mm, final.y_mm) > _MANAGED_XY_TOLERANCE_MM:
+            return replace(
+                report, diagnostic="Terminal marker result is outside work XY zero tolerance"
+            )
     elif details.get("managed") == "marker":
         return replace(
             report, diagnostic="Marker verification requires the approved entry and retract"

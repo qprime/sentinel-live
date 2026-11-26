@@ -18,9 +18,11 @@ Require `.plot.nc`, `.plot.svg`, and `.plot.json` with the same stem.
 The JSON record must use `schema_version: 1` and name the selected
 `tool_id`, `machine_profile`, `program`, and `preview`. Require positive
 finite `mark_width_mm` and `clearance_mm`, finite G54 `entry_xy_mm`, a
-`start_z_mm` of zero, and `spindle: "off"`. A missing, unsupported, or
-mismatched record prevents review and submission. Recompile and approve
-legacy fixed-height revisions under this contract.
+`start_z_mm` of zero, and `spindle: "off"`. Require the SVG's first
+stroke origin and mark width to match the record for every pen compile,
+including offline compiles. A missing, unsupported, or mismatched record
+prevents review and submission. Recompile and approve legacy fixed-height
+revisions under this contract.
 [Mill UI pen output](https://github.com/qprime/mill_ui/issues/258)
 
 ### Machine selection
@@ -91,8 +93,11 @@ Use Sender's `total_lines` as the expected count for the approved and staged pro
 For a managed marker run, require terminal `details` identifying marker
 mode, the approved `entry_work` X/Y, and the approved `retract_z_mm`.
 Require confirmed `final_work` within Sender's 0.04 mm XY tolerance at work
-zero and at or above the approved retract Z. Live reports `final_work_mm`
-when it verifies the raised return. `reconcile` uses the saved plan.
+zero and at or above the approved retract Z. Live preserves a matching
+terminal readback and reports its `final_work_mm` alongside the approved
+`retract_z_mm` in `send` and `reconcile`. A measured return below the
+approved height or outside the XY tolerance yields `uncertain`.
+`reconcile` uses the saved plan and terminal evidence when available.
 To check a saved reply directly, give `verify --run-id` the approved
 managed marker arguments.
 

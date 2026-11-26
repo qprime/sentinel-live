@@ -146,7 +146,8 @@ def _calls(sender: Path) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "change", ["record", "missing", "unsupported", "mismatch", "legacy", "target", "nc", "svg"]
+    "change",
+    ["record", "missing", "unsupported", "mismatch", "legacy", "target", "nc", "svg", "entry"],
 )
 def test_invalid_pen_approval_makes_no_sender_calls(
     tmp_path: Path, sender: Path, capsys: pytest.CaptureFixture[str], change: str
@@ -155,7 +156,11 @@ def test_invalid_pen_approval_makes_no_sender_calls(
     output.mkdir(parents=True)
     program, svg, record = (output / f"part.plot.{suffix}" for suffix in ("nc", "svg", "json"))
     program.write_bytes(PROGRAM)
-    svg.write_text("<svg/>")
+    svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<g transform="translate(0,20) scale(1,-1)" stroke-width="0.5">'
+        '<polyline points="1,2 2,2"/></g></svg>'
+    )
     fields = {
         "schema_version": 1,
         "machine_profile": "plotter-model",
@@ -202,18 +207,22 @@ def test_invalid_pen_approval_makes_no_sender_calls(
         program.write_bytes(b"G1 X3\n")
     if change == "svg":
         svg.write_text("<svg id='changed'/>")
-    if change in ("record", "unsupported", "mismatch"):
+    if change in ("record", "unsupported", "mismatch", "entry"):
         if change == "unsupported":
             fields["schema_version"] = 2
         elif change == "mismatch":
             fields["tool_id"] = "other-pen"
+        elif change == "entry":
+            fields["entry_xy_mm"] = [1, 3]
         # A byte-level change also invalidates approval when reviewed values stay the same.
         record.write_text(json.dumps(fields, indent=2))
-        if change == "record":
+        if change in ("record", "entry"):
             compile_record = revision / "compile.json"
             metadata = json.loads(compile_record.read_text())
             metadata["pen_review_sha256"] = sha256(record.read_bytes()).hexdigest()
             compile_record.write_text(json.dumps(metadata))
+    if change == "entry":
+        assert _call(capsys, "review", str(revision), "--machine-id", "plotter")[0] == 1
     code, reply = _call(capsys, *command)
     assert code == 1 and reply["outcome"] == "rejected"
     assert _calls(sender) == []

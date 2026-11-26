@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from math import ceil, floor, isfinite, log10
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TypeVar
-from xml.etree.ElementTree import Element, ParseError, parse
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -21,8 +19,6 @@ _DRAWING_TOP = 132
 _DRAWING_BOTTOM = 990
 _MIN_GRID_SPACING_PX = 92
 _AXIS_LENGTH_PX = 64
-_NS = "{http://www.w3.org/2000/svg}"
-_PLOT_TRANSFORM = re.compile(r"translate\(0,([^,)]+)\) scale\(1,-1\)")
 TRAVEL_LABEL = "Machine XY envelope"
 PROFILE_TRAVEL_LABEL = "Configured XY travel"
 
@@ -94,45 +90,6 @@ class _Marks:
             max(point.x_mm for stroke in self.strokes for point in stroke) + half_width,
             max(point.y_mm for stroke in self.strokes for point in stroke) + half_width,
         )
-
-
-def _read_stroke(element: Element) -> tuple[Point, ...]:
-    if element.tag != f"{_NS}polyline" or element.get("transform") is not None:
-        raise ValueError("Pen SVG requires work-coordinate polylines")
-    points: list[Point] = []
-    for pair in element.get("points", "").split():
-        x, y = pair.split(",")
-        points.append(Point(float(x), float(y)))
-    if len(points) < 2:
-        raise ValueError("Pen SVG stroke requires at least two points")
-    return tuple(points)
-
-
-def _read_marks(blueprint: Path, pen: PenReview) -> _Marks:
-    try:
-        root = parse(blueprint).getroot()
-    except ParseError as error:
-        raise ValueError(f"Invalid plot SVG: {error}") from error
-    groups = root.findall(f"{_NS}g")
-    expected_children = {f"{_NS}{tag}" for tag in ("g", "title", "text")}
-    if (
-        root.tag != f"{_NS}svg"
-        or len(groups) != 1
-        or len(groups[0]) == 0
-        or any(child.tag not in expected_children for child in root)
-    ):
-        raise ValueError("Pen SVG must contain a group of work-coordinate strokes")
-    group = groups[0]
-    # mill_ui stores G54 points in the group and flips Y for standalone SVG display.
-    transform = _PLOT_TRANSFORM.fullmatch(group.get("transform", ""))
-    if transform is None or not isfinite(float(transform[1])) or root.get("transform") is not None:
-        raise ValueError("Plot SVG is missing the expected mill_ui work-coordinate transform")
-    if float(group.get("stroke-width", "nan")) != pen.mark_width_mm:
-        raise ValueError("Pen SVG stroke width does not match the pen review")
-    strokes = tuple(_read_stroke(element) for element in group)
-    if strokes[0][0] != pen.entry:
-        raise ValueError("Pen SVG start does not match the pen review")
-    return _Marks(strokes, pen.mark_width_mm)
 
 
 @dataclass(frozen=True)
@@ -264,8 +221,8 @@ def _draw_key(draw: ImageDraw.ImageDraw, setup: PreviewSetup, step: float, pen: 
         x += round(label_font.getlength(label)) + 76
 
 
-def render_preview(blueprint: Path, destination: Path, setup: PreviewSetup, pen: PenReview) -> None:
-    marks = _read_marks(blueprint, pen)
+def render_preview(pen: PenReview, destination: Path, setup: PreviewSetup) -> None:
+    marks = _Marks(pen.strokes, pen.mark_width_mm)
     travel = setup.travel
     areas = (travel, setup.stock, marks.bounds, Bounds(0, 0, 0, 0))
     view = _View.fit(

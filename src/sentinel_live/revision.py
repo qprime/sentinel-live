@@ -25,13 +25,14 @@ def record_compile(result: CompileResult) -> None:
         "blueprints": [path.name for path in result.blueprints],
         "diagnostic": result.diagnostic,
     }
+    pen = result.pen_review
     if len(result.programs) == len(result.blueprints) == 1:
         program, blueprint = result.programs[0], result.blueprints[0]
         record["program_sha256"] = artifact_sha256(program)
-        record["blueprint_sha256"] = artifact_sha256(blueprint)
-    if result.pen_review is not None:
-        record["pen_tool_id"] = result.pen_review.tool_id
-        record["pen_review_sha256"] = result.pen_review.sha256
+        record["blueprint_sha256"] = pen.blueprint_sha256 if pen else artifact_sha256(blueprint)
+    if pen is not None:
+        record["pen_tool_id"] = pen.tool_id
+        record["pen_review_sha256"] = pen.sha256
     with (result.output_dir.parent / _RECORD).open("x", encoding="utf-8") as stream:
         json.dump(record, stream)
 
@@ -70,9 +71,7 @@ def load_compile(revision: Path) -> CompileResult:
     output = revision / "output"
     program = _artifact(output, record.get("programs"), ".nc")
     blueprint = _artifact(output, record.get("blueprints"), ".svg")
-    if artifact_sha256(program) != record.get("program_sha256") or artifact_sha256(
-        blueprint
-    ) != record.get("blueprint_sha256"):
+    if artifact_sha256(program) != record.get("program_sha256"):
         raise ValueError("A compiled artifact changed; compile and review it again")
     raw_mode = _optional_text(record.get("mode"))
     if raw_mode is None:
@@ -88,6 +87,9 @@ def load_compile(revision: Path) -> CompileResult:
         pen_review = read_pen_review(program, blueprint, machine_profile=profile, tool_id=tool_id)
         if pen_review.sha256 != digest:
             raise ValueError("Pen review record changed; compile and review it again")
+    blueprint_digest = pen_review.blueprint_sha256 if pen_review else artifact_sha256(blueprint)
+    if blueprint_digest != record.get("blueprint_sha256"):
+        raise ValueError("A compiled artifact changed; compile and review it again")
     return CompileResult(
         CompileOutcome.READY,
         output,

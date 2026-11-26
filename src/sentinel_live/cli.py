@@ -113,7 +113,7 @@ def _compile_preview(
             raise ValueError("Preview requires --machine-registry and --machine-id")
         setup = _preview_setup(args, result, selection)
         png = result.output_dir.parent / "preview.png"
-        render_preview(result.blueprints[0], png, setup, result.pen_review)
+        render_preview(result.pen_review, png, setup)
     except (ValueError, OSError, ArithmeticError, RecursionError) as error:
         diagnostic = str(error)
         logger.warning("Preview unavailable: %s", diagnostic)

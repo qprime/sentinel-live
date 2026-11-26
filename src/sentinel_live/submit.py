@@ -311,19 +311,21 @@ def _read_operation(endpoint: SenderEndpoint, current: Submission, directory: Pa
     try:
         reply = endpoint.call("operation", identity.operation_id)
         report = _verify_reply(attempt, reply, identity)
+    except (OSError, ValueError) as error:
+        return replace(current, outcome=VerificationOutcome.UNCERTAIN, diagnostic=str(error))
+    observed = report.verification
+    try:
         if report.outcome in (
             VerificationOutcome.COMPLETED,
             VerificationOutcome.FAILED,
             VerificationOutcome.REJECTED,
-        ):
+        ) or (observed is not None and observed.final_work is not None):
+            # Keep the identified terminal readback even when it falls short of approval.
             _save_json(directory / _TERMINAL, reply)
-        return (
-            report
-            if report.verification is not None
-            else replace(report, verification=verification)
-        )
     except (OSError, ValueError) as error:
-        return replace(current, outcome=VerificationOutcome.UNCERTAIN, diagnostic=str(error))
+        diagnostic = f"{report.diagnostic}. {error}" if report.diagnostic else str(error)
+        return replace(report, outcome=VerificationOutcome.UNCERTAIN, diagnostic=diagnostic)
+    return report if observed is not None else replace(report, verification=verification)
 
 
 def send_part(
@@ -464,9 +466,10 @@ def reconcile_part(revision: Path, executable: Path | None = None) -> Submission
                 _save_json(receipt, reply)
             except OSError as error:
                 logger.warning("Could not save the recovered Sender receipt: %s", error)
-        if report.verification is not None and report.outcome in (
-            VerificationOutcome.PENDING,
-            VerificationOutcome.UNCERTAIN,
+        if (
+            report.verification is not None
+            and report.verification.final_work is None
+            and report.outcome in (VerificationOutcome.PENDING, VerificationOutcome.UNCERTAIN)
         ):
             return _read_operation(endpoint, report, directory)
         return report

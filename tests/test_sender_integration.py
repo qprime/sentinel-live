@@ -47,10 +47,11 @@ children:
 """
 MACHINE_ID = "live-test-plotter"
 COMPASS_ROSE = Path(__file__).parent / "fixtures/compass_rose.pml.yml"
+Z_STEPS_PER_MM = 100.0
 SETTINGS = (
     "$0=10\n$1=25\n$2=0\n$3=0\n$4=0\n$5=0\n$6=0\n$10=1\n$11=0.01\n$12=0.002\n$13=0\n$20=0\n$21=1\n$22=1\n$23=3\n"
     "$24=25.0\n$25=500.0\n$26=250\n$27=2.0\n$30=10000\n$31=0\n$32=0\n"
-    "$100=100.0\n$101=100.0\n$102=100.0\n$110=1500.0\n$111=1500.0\n$112=500.0\n"
+    f"$100=100.0\n$101=100.0\n$102={Z_STEPS_PER_MM}\n$110=1500.0\n$111=1500.0\n$112=500.0\n"
     "$120=10.0\n$121=10.0\n$122=10.0\n$130=400.0\n$131=400.0\n"
 )
 
@@ -63,6 +64,7 @@ class SimSetup:
     work_zero_z: int = -5
     work_zero_xy: int = 0
     z_travel: int = 80
+    quantize_z: bool = False
 
 
 class FakeGrbl:
@@ -106,6 +108,11 @@ class FakeGrbl:
     def reply(self, message: str) -> None:
         os.write(self.master, message.replace("\n", "\r\n").encode("ascii"))
 
+    def _move(self, axis: str, target: float) -> None:
+        if axis == "Z" and self.setup.quantize_z:
+            target = round(target * Z_STEPS_PER_MM) / Z_STEPS_PER_MM
+        self.position[axis] = target
+
     def execute(self, line: str) -> None:
         responses = {
             "$I": "[VER:1.1h.20190825:]\n[OPT:V,15,128]\n",
@@ -132,12 +139,12 @@ class FakeGrbl:
             self.reply("ok\n")
         elif jog is not None:
             axis, distance = jog.groups()
-            self.position[axis] += float(distance)
+            self._move(axis, self.position[axis] + float(distance))
             self.manual.append(line)
             self.reply("ok\n")
         elif absolute_jog is not None:
             for axis, value in re.findall(r"([XYZ])(-?[\d.]+)", absolute_jog[1]):
-                self.position[axis] = float(value)
+                self._move(axis, float(value))
             self.manual.append(line)
             self.managed_trace.append(line)
             self.reply("ok\n")
@@ -154,7 +161,7 @@ class FakeGrbl:
             if re.match(r"G[01](?=[XYZF]|$)", line):
                 coordinates = dict(re.findall(r"([XYZ])(-?[\d.]+)", line))
                 for axis, value in coordinates.items():
-                    self.position[axis] = float(value) + self.offset[axis]
+                    self._move(axis, float(value) + self.offset[axis])
                 self.program_motion.append(
                     (line, tuple(self.position[axis] - self.offset[axis] for axis in "XYZ"))
                 )
@@ -376,6 +383,50 @@ def test_managed_marker_approval_and_raised_return(
         reconcile_options = [] if host is not None else ["--sender", str(endpoint.executable)]
         reconciled = _live(capsys, "reconcile", revision, *reconcile_options)
         assert reconciled == {**result, "step": "reconcile"}
+
+
+def test_managed_marker_reports_and_retains_rounded_return(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], siblings: tuple[Path, str, str]
+) -> None:
+    build, mill_ui, mill_python = siblings
+    source = tmp_path / "rectangle.pml.yml"
+    source.write_text(PML, encoding="utf-8")
+    compiled = _live(
+        capsys,
+        "compile",
+        str(source),
+        "--mill-ui",
+        mill_ui,
+        "--python",
+        mill_python,
+        "--jobs",
+        str(tmp_path / "jobs"),
+        "--plot",
+        "--pen",
+        "whiteboard-fine",
+        "--plot-clearance",
+        "7.004",
+        "--machine",
+        "genmitsu_4040_pro",
+    )
+    revision = str(compiled["revision"])
+    review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
+    setup = SimSetup((0, 0), quantize_z=True)
+    with _simulation(build, setup) as (endpoint, _grbl, _root):
+        target = _target_options(endpoint)
+        _live(capsys, "command", "home", *target)
+        _live(capsys, "command", "jog", "--axis", "z", "--distance-mm", "-15", *target)
+        _live(capsys, "command", "zero", "--axis", "all", *target)
+        result = _live(
+            capsys, "send", revision, *target, "--approve", review["approval_id"], code=1
+        )
+        assert endpoint.call("operation", str(result["operation_id"]))["outcome"] == "completed"
+        assert result["outcome"] == "uncertain"
+        assert result["retract_z_mm"] == 7.004
+        assert result["final_work_mm"] == {"x": 0, "y": 0, "z": 7}
+
+    reconciled = _live(capsys, "reconcile", revision, "--sender", str(endpoint.executable), code=1)
+    assert reconciled == {**result, "step": "reconcile"}
 
 
 def test_cabinet_panel_pen_preview_and_disconnected_motion(

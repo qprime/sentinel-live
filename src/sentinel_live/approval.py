@@ -102,6 +102,7 @@ def prepare_review(result: CompileResult, machine_id: str) -> ReviewedPart:
     if program.parent != result.output_dir or blueprint.parent != result.output_dir:
         raise ValueError("Review artifacts must belong to the compile revision")
     pen_review = result.pen_review
+    blueprint_sha256 = artifact_sha256(blueprint)
     marker_run = None
     if result.mode is PartMode.PLOT:
         if pen_review is None or not result.machine_profile:
@@ -112,6 +113,8 @@ def prepare_review(result: CompileResult, machine_id: str) -> ReviewedPart:
             artifact_sha256(pen_review.path) != pen_review.sha256
         ):
             raise ValueError("Pen review record changed; compile and review it again")
+        if blueprint_sha256 != pen_review.blueprint_sha256:
+            raise ValueError("Pen SVG changed; compile and review it again")
         marker_run = MarkerRun(
             pen_review.entry.x_mm, pen_review.entry.y_mm, pen_review.clearance_mm
         )
@@ -124,7 +127,7 @@ def prepare_review(result: CompileResult, machine_id: str) -> ReviewedPart:
         machine_id,
         result.mode,
         artifact_sha256(program),
-        artifact_sha256(blueprint),
+        blueprint_sha256,
         result.machine_profile,
         result.machine_profile_sha256,
         marker_run,

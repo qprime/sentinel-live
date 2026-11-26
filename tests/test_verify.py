@@ -93,8 +93,6 @@ def test_marker_requires_matching_plan_and_raised_return() -> None:
         {"entry_work": {"x_mm": 7, "y_mm": 9}},
         {"retract_z_mm": 9},
         {"final_work": None},
-        {"final_work": {"x_mm": 1, "y_mm": 0, "z_mm": 10}},
-        {"final_work": {"x_mm": 0, "y_mm": 0, "z_mm": 9.999}},
         {"final_work": {"x_mm": 0, "y_mm": 0, "z_mm": float("inf")}},
     )
     for changed in incomplete:
@@ -102,6 +100,17 @@ def test_marker_requires_matching_plan_and_raised_return() -> None:
         result = verify_part(json.dumps(changed_reply), IDENTITY, marker)
         assert result.outcome is VerificationOutcome.UNCERTAIN
         assert not result.raised_return_fields()
+
+    for x, z, diagnostic in (
+        (1, 10, "outside work XY zero tolerance"),
+        (0, 9.999, "work Z 9.999 mm, below the approved 10 mm"),
+    ):
+        final = {"x_mm": x, "y_mm": 0, "z_mm": z}
+        reply_with_return = {**reply, "details": {**details, "final_work": final}}
+        result = verify_part(json.dumps(reply_with_return), IDENTITY, marker)
+        assert result.outcome is VerificationOutcome.UNCERTAIN
+        assert result.raised_return_fields() == {"final_work_mm": {"x": x, "y": 0, "z": z}}
+        assert diagnostic in result.diagnostic
 
 
 def test_home_requires_matching_ready_status_and_verified_reference() -> None:
