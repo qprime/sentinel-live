@@ -6,6 +6,7 @@ from pathlib import Path
 from sentinel_live.approval import artifact_sha256
 from sentinel_live.compile import CompileOutcome, CompileResult
 from sentinel_live.modes import PartMode
+from sentinel_live.pen_review import read_pen_review
 
 _RECORD = "compile.json"
 
@@ -28,6 +29,9 @@ def record_compile(result: CompileResult) -> None:
         program, blueprint = result.programs[0], result.blueprints[0]
         record["program_sha256"] = artifact_sha256(program)
         record["blueprint_sha256"] = artifact_sha256(blueprint)
+    if result.pen_review is not None:
+        record["pen_tool_id"] = result.pen_review.tool_id
+        record["pen_review_sha256"] = result.pen_review.sha256
     with (result.output_dir.parent / _RECORD).open("x", encoding="utf-8") as stream:
         json.dump(record, stream)
 
@@ -70,16 +74,28 @@ def load_compile(revision: Path) -> CompileResult:
         blueprint
     ) != record.get("blueprint_sha256"):
         raise ValueError("A compiled artifact changed; compile and review it again")
-    mode = _optional_text(record.get("mode"))
-    if mode is None:
+    raw_mode = _optional_text(record.get("mode"))
+    if raw_mode is None:
         raise ValueError("Compile record does not specify the output mode")
+    mode = PartMode(raw_mode)
+    profile = _optional_text(record.get("machine_profile"))
+    pen_review = None
+    if mode is PartMode.PLOT:
+        tool_id = _optional_text(record.get("pen_tool_id"))
+        digest = _optional_text(record.get("pen_review_sha256"))
+        if not tool_id or not profile or not digest:
+            raise ValueError("Plot revision requires a fresh pen compile and approval")
+        pen_review = read_pen_review(program, blueprint, machine_profile=profile, tool_id=tool_id)
+        if pen_review.sha256 != digest:
+            raise ValueError("Pen review record changed; compile and review it again")
     return CompileResult(
         CompileOutcome.READY,
         output,
         (program,),
         (blueprint,),
-        mode=PartMode(mode),
+        mode=mode,
         machine_id=_optional_text(record.get("machine_id")),
-        machine_profile=_optional_text(record.get("machine_profile")),
+        machine_profile=profile,
         machine_profile_sha256=_optional_text(record.get("machine_profile_sha256")),
+        pen_review=pen_review,
     )

@@ -40,11 +40,15 @@ _WORK_SETUP_WAIT_SECONDS = 30
 
 
 def _compile(args: argparse.Namespace) -> int:
-    if (args.plot_stroke_width is not None or args.plot_svg_stroke is not None) and not args.plot:
-        raise ValueError("Plot stroke options require --plot")
+    if not args.plot and any(
+        value is not None for value in (args.pen, args.plot_clearance, args.plot_svg_stroke)
+    ):
+        raise ValueError("--pen, --plot-clearance, and --plot-svg-stroke require --plot")
+    if args.plot and args.pen is None:
+        raise ValueError("Select an installed pen with --pen ID")
     if (args.machine_registry is None) != (args.machine_id is None):
         raise ValueError("--machine-registry and --machine-id are required together")
-    plot = PlotOptions(args.plot_stroke_width, args.plot_svg_stroke) if args.plot else None
+    plot = PlotOptions(args.pen, args.plot_clearance, args.plot_svg_stroke) if args.plot else None
     selection = (
         MachineSelection(args.machine_registry, args.machine_id)
         if args.machine_registry is not None
@@ -60,6 +64,7 @@ def _compile(args: argparse.Namespace) -> int:
             outcome=CompileOutcome.ERROR,
             programs=(),
             blueprints=(),
+            pen_review=None,
             diagnostic=f"Could not record the compile revision: {error}",
         )
     if result.stderr.strip():
@@ -83,6 +88,7 @@ def _compile(args: argparse.Namespace) -> int:
                 "programs": [str(path) for path in result.programs],
                 "blueprints": [str(path) for path in result.blueprints],
                 "returncode": result.returncode,
+                **({"pen_review": result.pen_review.fields()} if result.pen_review else {}),
                 **preview_fields,
             },
             separators=(",", ":"),
@@ -101,13 +107,13 @@ def _compile_preview(
             raise ValueError(
                 result.diagnostic or "A successful compile is required for the preview"
             )
-        if result.mode is not PartMode.PLOT:
+        if result.pen_review is None:
             raise ValueError("Top-down work-coordinate geometry is currently available for plots")
         if selection is None:
             raise ValueError("Preview requires --machine-registry and --machine-id")
         setup = _preview_setup(args, result, selection)
         png = result.output_dir.parent / "preview.png"
-        render_preview(result.blueprints[0], png, setup)
+        render_preview(result.blueprints[0], png, setup, result.pen_review)
     except (ValueError, OSError, ArithmeticError, RecursionError) as error:
         diagnostic = str(error)
         logger.warning("Preview unavailable: %s", diagnostic)
@@ -150,7 +156,7 @@ def _marker_run(args: argparse.Namespace) -> MarkerRun | None:
 
 def _review(args: argparse.Namespace) -> int:
     try:
-        review = prepare_review(load_compile(args.revision), args.machine_id, _marker_run(args))
+        review = prepare_review(load_compile(args.revision), args.machine_id)
     except (OSError, ValueError, RecursionError) as error:
         logger.warning("%s", error)
         print(json.dumps({"step": "review", "outcome": "rejected"}, separators=(",", ":")))
@@ -205,7 +211,7 @@ def _send(args: argparse.Namespace) -> int:
         if args.approve is None:
             raise ValueError("Explicit approval of the reviewed revision is required")
         result = load_compile(revision)
-        review = prepare_review(result, args.machine_id, _marker_run(args))
+        review = prepare_review(result, args.machine_id)
         approval = confirm_review(review, approved=args.approve == review.approval_id)
         endpoint = _sender_endpoint(args, remote_jobs=args.remote_jobs)
         report = send_part(result, approval, endpoint, wait_seconds=args.wait_seconds)
@@ -418,15 +424,15 @@ def _sender_options(parser: argparse.ArgumentParser) -> None:
 
 def _marker_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--managed", choices=("marker",), help="Use Sender's managed marker run")
-    parser.add_argument("--entry-x", type=float, help="Contour start at G54 work X in mm")
-    parser.add_argument("--entry-y", type=float, help="Contour start at G54 work Y in mm")
+    parser.add_argument("--entry-x", type=float, help="First stroke at G54 work X in mm")
+    parser.add_argument("--entry-y", type=float, help="First stroke at G54 work Y in mm")
     parser.add_argument("--retract-z", type=float, help="Clearance at G54 work Z in mm")
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sentinel-live")
     commands = parser.add_subparsers(required=True)
-    compile_parser = commands.add_parser("compile", help="Compile an authored PML file")
+    compile_parser = commands.add_parser("compile", help="Compile PML or plot a blueprint outline")
     compile_parser.add_argument("input", type=Path)
     compile_parser.add_argument("--mill-ui", type=Path, required=True)
     compile_parser.add_argument("--python", type=Path, required=True)
@@ -435,26 +441,37 @@ def _parser() -> argparse.ArgumentParser:
     target.add_argument("--machine", help="Target mill_ui machine profile")
     target.add_argument("--machine-id", help="Physical machine ID in the local registry")
     compile_parser.add_argument("--machine-registry", type=Path, help="Path to shop machines.toml")
-    compile_parser.add_argument("--plot", action="store_true")
-    compile_parser.add_argument("--plot-stroke-width", type=float)
-    compile_parser.add_argument("--plot-svg-stroke")
+    compile_parser.add_argument("--plot", action="store_true", help="Compile a pen program")
+    compile_parser.add_argument(
+        "--pen", metavar="ID", help="Installed Mill UI pen, required for plots"
+    )
+    compile_parser.add_argument(
+        "--plot-clearance", metavar="MM", type=float, help="Override work Z for pen lifts"
+    )
+    compile_parser.add_argument("--plot-svg-stroke", metavar="ID", help="Plot this blueprint path")
     setup = compile_parser.add_mutually_exclusive_group()
     setup.add_argument("--shop-setup", type=Path, help="Render using this shop snapshot")
     setup.add_argument("--work-setup", help="Render using a named setup for the selected machine")
     compile_parser.add_argument("--setups", type=Path, default=work_setup_root())
     compile_parser.set_defaults(handler=_compile)
 
-    review_parser = commands.add_parser("review", help="Identify the exact artifacts for review")
+    review_parser = commands.add_parser(
+        "review",
+        help="Review the exact artifacts and managed entry for pen plots",
+        description="Show the files and target for approval, including the compiled pen setup.",
+    )
     review_parser.add_argument("revision", type=Path)
     review_parser.add_argument("--machine-id", required=True)
-    _marker_options(review_parser)
     review_parser.set_defaults(handler=_review)
 
-    send_parser = commands.add_parser("send", help="Submit an explicitly approved compile revision")
+    send_parser = commands.add_parser(
+        "send",
+        help="Submit an approved revision",
+        description="Submit an approved revision. Pen plots use Sender's managed marker command.",
+    )
     send_parser.add_argument("revision", type=Path)
     send_parser.add_argument("--machine-id", required=True)
     send_parser.add_argument("--approve", metavar="APPROVAL_ID")
-    _marker_options(send_parser)
     _sender_options(send_parser)
     send_parser.add_argument(
         "--remote-jobs", type=PurePosixPath, help="Private staging root on the Sender host"

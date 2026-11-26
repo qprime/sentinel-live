@@ -10,6 +10,7 @@ from tempfile import mkdtemp
 
 from sentinel_live.machine_registry import MachineSelection, load_planning_profile
 from sentinel_live.modes import PartMode
+from sentinel_live.pen_review import PenReview, read_pen_review
 
 _MACHINES_DIR_VARIABLE = "MILL_UI_MACHINES_DIR"
 
@@ -37,13 +38,16 @@ class CompileConfig:
 
 @dataclass(frozen=True)
 class PlotOptions:
-    stroke_width_mm: float | None = None
+    tool_id: str
+    clearance_mm: float | None = None
     svg_stroke_id: str | None = None
 
     def __post_init__(self) -> None:
-        width = self.stroke_width_mm
-        if width is not None and (not isfinite(width) or width <= 0):
-            raise ValueError("Plot stroke width must be finite and positive")
+        if not self.tool_id.strip():
+            raise ValueError("Select an installed pen with --pen ID")
+        clearance = self.clearance_mm
+        if clearance is not None and (not isfinite(clearance) or clearance <= 0):
+            raise ValueError("Plot clearance must be finite and positive")
         if self.svg_stroke_id is not None and not self.svg_stroke_id.strip():
             raise ValueError("Blueprint stroke ID must be nonempty")
 
@@ -61,6 +65,7 @@ class CompileResult:
     machine_profile: str | None = None
     machine_id: str | None = None
     machine_profile_sha256: str | None = None
+    pen_review: PenReview | None = None
 
 
 def compile_pml(
@@ -73,7 +78,7 @@ def compile_pml(
     if plot is not None and machine_profile is None and selection is None:
         return CompileResult(
             CompileOutcome.ERROR,
-            diagnostic="Fixed-Z plotting requires --machine or a registry machine",
+            diagnostic="Pen plotting requires --machine or a registry machine",
             mode=mode,
         )
     input_path = source.absolute()
@@ -106,9 +111,9 @@ def compile_pml(
         if machine_profile is not None:
             compiler_args.extend(("--machine", machine_profile))
         if plot is not None:
-            compiler_args.append("--plot")
-            if plot.stroke_width_mm is not None:
-                compiler_args.extend(("--plot-stroke-width", str(plot.stroke_width_mm)))
+            compiler_args.extend(("--plot", "--pen", plot.tool_id))
+            if plot.clearance_mm is not None:
+                compiler_args.extend(("--plot-clearance", str(plot.clearance_mm)))
             if plot.svg_stroke_id is not None:
                 compiler_args.extend(("--plot-svg-stroke", plot.svg_stroke_id))
         process = subprocess.run(
@@ -129,8 +134,28 @@ def compile_pml(
             encoding="utf-8",
             errors="replace",
         )
+        result = _classify_compile(output_dir, process, mode)
+        if plot is not None and result.outcome is CompileOutcome.READY:
+            assert machine_profile is not None
+            try:
+                pen_review = read_pen_review(
+                    result.programs[0],
+                    result.blueprints[0],
+                    machine_profile=machine_profile,
+                    tool_id=plot.tool_id,
+                )
+            except (OSError, ValueError) as error:
+                result = replace(
+                    result,
+                    outcome=CompileOutcome.ERROR,
+                    programs=(),
+                    blueprints=(),
+                    diagnostic=str(error),
+                )
+            else:
+                result = replace(result, pen_review=pen_review)
         return replace(
-            _classify_compile(output_dir, process, mode),
+            result,
             machine_profile=machine_profile,
             machine_id=machine_id,
             machine_profile_sha256=profile_sha256,

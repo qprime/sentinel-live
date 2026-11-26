@@ -12,32 +12,42 @@ Live takes an explicit mill_ui checkout, compiler interpreter, and jobs director
 | Exit `3` | Design rejected. Retain artifacts for diagnosis and produce no sendable result. |
 | Exit `1` or `2`, failed invocation, or exit `0` with missing or empty required artifacts | Compile error. Explain the missing artifact or process failure. |
 
-Each new compile gets a new revision, including retries from the same PML. A first plot has one continuous contour, one program, and a matching SVG. Pass `--plot` and the optional `--plot-stroke-width` to mill_ui, then require a matching `.plot.nc` and `.plot.svg` pair. Use the [fixed-Z guarantees](../design.md#fixed-z-plotting) and return an error if the requested mode is unavailable. [mill_ui #254](https://github.com/qprime/mill_ui/issues/254)
+Each compile gets a new revision. For pen output, pass `--plot --pen ID`
+and optional `--plot-clearance MM` and `--plot-svg-stroke ID` to Mill UI.
+Require `.plot.nc`, `.plot.svg`, and `.plot.json` with the same stem.
+The JSON record must use `schema_version: 1` and name the selected
+`tool_id`, `machine_profile`, `program`, and `preview`. Require positive
+finite `mark_width_mm` and `clearance_mm`, finite G54 `entry_xy_mm`, a
+`start_z_mm` of zero, and `spindle: "off"`. A missing, unsupported, or
+mismatched record prevents review and submission. Recompile and approve
+legacy fixed-height revisions under this contract.
+[Mill UI pen output](https://github.com/qprime/mill_ui/issues/258)
 
 ### Machine selection
 
-Live requires a machine profile for fixed-Z output and forwards its name to mill_ui for travel validation. Use `--machine-registry /path/to/machines.toml --machine-id <id>` for an installed machine. Use `--machine <profile>` to supply a mill_ui model name directly for offline planning.
+Live requires a machine profile for pen output and forwards its name to mill_ui for travel validation. Use `--machine-registry /path/to/machines.toml --machine-id <id>` for an installed machine. Use `--machine <profile>` to supply a mill_ui model name directly for offline planning.
 
 The local TOML registry declares integer `schema_version = 1`. An entry under `[machines.<id>]` selects a `model` whose key in `[models.<profile>]` matches the mill_ui YAML basename. The model's `profile_sha256` pins those YAML bytes. Live checks the profile in the configured `MILL_UI_MACHINES_DIR` or the mill_ui checkout's `machines` directory before issuing the compile. The compile result contains `machine_profile`, with `machine_id` and `machine_profile_sha256` for a registry compile.
 
-Confirm the physical target at review and verify the preview's G54 start on the installed machine before sending. Commissioned bounds and the current work origin remain separate from the model's planning envelope.
+Confirm the physical target and its G54 setup at review. Commissioned bounds and the current work origin remain separate from the model's planning envelope.
 
 ### Marker setup
 
-Home as needed, establish G54 X/Y zero at the board origin, and touch off
-the marker to set G54 Z zero. Lift the marker after touch-off. Read the
-contour entry from the preview's `Start G54` label. Confirm a retract height
-that clears the board and fixtures on both XY travel legs and fits the
-verified machine envelope. Issue #8 targets 10 mm of work Z clearance.
+Home as needed, establish G54 X/Y zero at the material datum, and touch off
+the installed pen to set G54 Z zero. Lift the pen after touch-off. Review
+the first-stroke G54 entry and verify that the compiled clearance clears
+the material and fixtures for approach, stroke transfers, and return.
+Recompile with a different clearance if the setup requires it. Sender
+positions the pen at the first stroke from its current location.
+
+Sender clears its verified work reference after a completed job. When
+reusing the same physical setup, activate the saved G54 XY and verify
+work Z again by touching off before the next managed run.
 
 ## Approval and submission
 
-1. `compile` records the output in its private revision directory and returns the revision path. `review REVISION --machine-id ID` returns the SVG, program, mode, target, and an approval ID binding the revision and both artifact digests. Show the operator the SVG and the target and mode for that revision.
-   For the managed marker run, add `--managed marker --entry-x X --entry-y Y --retract-z Z`.
-   Show the G54 contour entry and retract height alongside the preview.
-   The approval ID binds those values and the managed run mode.
-2. On an affirmative operator decision, pass that ID to `send REVISION --machine-id ID --approve APPROVAL_ID --socket PATH`. Send rechecks the compile record and both files. Changed artifacts, an approval ID from a different revision, an absent approval, a failed compile, or multiple programs prevent submission. A registry compile binds the physical machine ID and the planning profile digest.
-   Repeat the managed marker arguments exactly as reviewed at `send`.
+1. `compile` records the output in its private revision directory and returns the revision path. `review REVISION --machine-id ID` returns the SVG, program, mode, target, and approval ID. For a pen plot it includes `pen_review` with the pen ID and name, width, G54 entry, and clearance. Show the operator this information alongside the material preview and confirm the setup. The approval ID binds the revision, target, program and SVG digests, and for plots the exact JSON record digest and derived managed entry and retract.
+2. On an affirmative operator decision, pass that ID to `send REVISION --machine-id ID --approve APPROVAL_ID --socket PATH`. Send rechecks the compile record and artifacts. Changed artifacts, a different target or revision, absent approval, a failed compile, or multiple programs prevent submission. A registry compile binds the physical machine ID and the planning profile digest.
 3. For the Genmitsu, Live reaches the Pi through `--ssh-host cncpi` and uses
    the service account `squinlan` with `/run/sentinel-sender/control.sock`.
    Configure noninteractive OpenSSH and trust the Pi's host key before use.
@@ -57,8 +67,11 @@ verified machine envelope. Issue #8 targets 10 mm of work Z clearance.
    and event cursor on Skytech before invoking
    `sentinel-sender run FILE --submit --json` on the Pi. Sender checks
    its own admission, coordinates, and bounds. It journals the staged file
-   it uses. A managed marker submission records the approved plan and adds
-   its arguments to the single `run` call. A Sender rejection ends the
+   it uses. A pen submission records the approved plan and adds
+   `--managed marker`, `--entry-x`, `--entry-y`, and `--retract-z` to the
+   single `run` call using the approved `entry_xy_mm` and `clearance_mm`.
+   The program starts with a measurable XY stroke at G54 Z zero.
+   A Sender rejection ends the
    attempt. Each revision records at most one submission attempt.
 6. Live retains the initial receipt and checks `operation ID` for the terminal
    result. A lost SSH reply or wait timeout leaves the outcome uncertain.
@@ -100,14 +113,17 @@ Example Live verification lines for a one-block simulated program, derived from 
 
 The Live process test uses the real mill_ui, Sender CLI and Sender service
 with a fresh Unix socket and a fake GRBL controller on a pseudo-terminal.
-It exercises read-only settings, one approved rectangle, a decline, and
-reconciliation after a lost submission reply. The SSH case adds temporary
+It exercises read-only settings, an approved selected blueprint outline, a
+decline, and reconciliation after a lost submission reply. The SSH case adds temporary
 OpenSSH keys and a loopback SSH server, checks both files on the Sender
 host, and drops the SSH reply after an accepted submission. The compass rose
 case runs Live homing and one explicitly approved engraving against the same
 simulated controller, both locally and over OpenSSH. The managed marker test
 covers changed and declined approval, clearance rejection before motion,
-the entry and return trace, and reconciliation through both transports.
+the rectangle's entry and return trace, and reconciliation through both
+transports. An offset cabinet panel checks the scaled open and disconnected
+marks in the material PNG and the height of the corresponding simulated
+marking and transfer moves.
 Use locally built Sender binaries and an installed mill_ui checkout. The
 engraving case uses mill_ui's native CAM build.
 
@@ -126,6 +142,7 @@ python -m pytest -rP tests/test_sender_integration.py
 | [#7 Approve and send](https://github.com/qprime/sentinel-live/issues/7) | Decline, stale approval, changed bytes, wrong target, or an unsafe preflight produces zero `run` calls. One valid approval produces one call. A lost reply preserves uncertainty and generates zero automatic resubmissions. |
 | [#8 First plot](https://github.com/qprime/sentinel-live/issues/8) | Simulate the approved rectangle at design scale, with raised travel to the contour, drawing at work Z zero, and raised return to work XY zero. Before the supervised Genmitsu run, record the installed revisions, work zero, verified bounds, and clearance for both traverses. With explicit operator authorization, verify the visible rectangle and record Sender's terminal result. |
 | [#9 Direct command and part](https://github.com/qprime/sentinel-live/issues/9) | Reject unknown commands and missing, stale, or disallowed state before dispatch. Verify simulated homing, then a reviewed and approved compass rose, with Sender's terminal evidence for both. |
+| [#19 Pen-tool jobs](https://github.com/qprime/sentinel-live/issues/19) | Verify the reviewed pen and open strokes at scale on offset material. Verify managed approach, marking, raised transfer, spindle off, and raised return in simulation. Reject legacy or invalid records and altered approvals before any Sender run. |
 
 ## Evidence and review
 

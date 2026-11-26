@@ -23,7 +23,7 @@ Keep spoken replies short, ask one or two questions at a time, and prefer yes/no
 | Area | Start here |
 | --- | --- |
 | Operator workflow and shop state | [From material setup to run](#from-material-setup-to-run) · [Shop setup and early feasibility](#shop-setup-and-early-feasibility) |
-| PML, compile results, and artifacts | [mill_ui CLI contract](#the-mill_ui-compile-contract) · [Fixed-Z plotting](#fixed-z-plotting) |
+| PML, compile results, and artifacts | [mill_ui CLI contract](#the-mill_ui-compile-contract) · [Pen plotting](#pen-plotting) |
 | First plot handoff and evidence | [First plot integration contract](contracts/first-plot.md) |
 | Job approval, command admission, and submission | [Pipeline](#the-pipeline-front-to-back) and [SentinelSender boundary](#how-live-sits-against-sentinelsender) |
 | Controller results and job verification | [Verification](#what-7-compares) |
@@ -205,7 +205,8 @@ Both routes establish the work setup before compiling the job for the machine.
    Z when the tool or surface changes or a fresh Z reference is needed.
    Confirm fixture clearance for the run.
 3. Have Live compile through mill_ui and show the resulting placement on the
-   material preview.
+   material preview. For a pen plot, select the installed pen's tool ID and
+   review its mark width, G54 entry, and working clearance with the layout.
 4. Ask whether the setup is ready and the operator wants to run the revision
    shown. An affirmative answer to both authorizes submission of that
    revision. Live reports the Sender result.
@@ -225,12 +226,14 @@ motion bounds in the catalog when recorded. It falls back to the selected
 model's configured mill_ui XY travel and labels that outline accordingly.
 
 Subtract the recorded origin from the machine-frame travel bounds. Draw
-travel, usable material, and compiled contour with a common XY scale. The
+travel, usable material, and compiled pen marks with a common XY scale. The
 millimeter grid occupies the usable material area. The origin marker and
 positive X and Y arrows identify the work frame. The renderer reads
-millimeter coordinates from the polygon or circle in the matching mill_ui
+millimeter coordinates from the ordered polylines in the matching mill_ui
 plot SVG. The SVG's group transform flips Y for standalone display. Live
-projects those G54 coordinates into the composed PNG with positive Y up.
+projects those G54 coordinates with positive Y up and uses the reviewed
+mark width. Each polyline is drawn as authored, including open ends and the
+gaps between strokes.
 
 Live saves a complete `preview.png` in the private compile revision
 directory and reports one `preview` object in the compile result. For a
@@ -240,9 +243,9 @@ unavailable geometry or setup it contains `outcome: "unavailable"`,
 unavailable preview if preview was requested. The compile outcome still
 describes the compiler and its review artifacts. Each recompile creates a
 new revision and preview. Use the compiled SVG and program from that
-revision for job approval and submission.
+revision, together with the pen review record, for job approval and submission.
 
-The first geometry input is a fixed-Z plot. Top-down carve geometry can
+The layout uses pen output. Top-down carve geometry can
 use the layout once mill_ui provides geometry in the work coordinate
 frame. The PNG and availability result form the handoff for publication.
 [Renderer issue](https://github.com/qprime/sentinel-live/issues/17) ·
@@ -272,29 +275,43 @@ Run with cwd at the mill_ui repo root — it is `python -m`, so the package must
 
 **Accept a compile only when the process reports success and the expected artifacts were written by that invocation.** The current `cli.mill` uses exit code `1` for input, parse, or unexpected errors, `2` for CLI usage errors, and `3` for design errors. A design error can still leave artifacts on disk. A valid part submission requires exit code `0`, a non-empty `.nc` file, and the blueprint for review.
 
-### Fixed-Z plotting
+### Pen plotting
 
-Live passes an explicit plot-output choice to mill_ui when compiling the existing PML. The first version accepts one continuous contour and emits one XY program and a matching SVG preview. The tip follows the design curve on centerline at the design's XY dimensions. An optional stroke width, defaulting to 1.0 mm, controls the preview stroke centered on the curve. The motion path stays identical across stroke widths.
+Live forwards `--plot --pen ID` for the selected installed pen and optional
+`--plot-clearance MM`. Mill UI plans the strokes at design scale, marks at
+work Z zero with the spindle off, and lifts to the compiled clearance for
+transfers and at the end of the program. The configured pen supplies the
+mark width. Mill UI writes one program, its scale SVG, and a versioned
+review record. [Mill UI pen output](https://github.com/qprime/mill_ui/issues/258)
 
 For a generated blueprint SVG, Live forwards the selected path ID to mill_ui. mill_ui accepts one closed outline at the blueprint's physical scale and uses the lower-left of its bounds as the plot origin. The resulting program and preview follow the same approval workflow. [Blueprint plotting issue](https://github.com/qprime/mill_ui/issues/255)
 
-The plot program commands zero Z moves, spindle starts, homing, or parking moves. A request that mill_ui cannot compile in plot mode returns an error before approval. For a plain plot or air test, the operator establishes the tip height and positions the tip at the contour start. For a managed marker run, the operator establishes work zero, verifies fixture clearance, and approves the G54 contour start and retract height with the artifacts and target. Sender checks both travel legs, approaches the contour at clearance, lowers for drawing at work Z zero, then lifts and returns to work XY zero. Live verifies the raised return against the approved plan. [Managed marker contract](contracts/first-plot.md#approval-and-submission)
+The operator establishes G54 XYZ, confirms the installed pen and physical
+clearance, and approves the target, artifacts, and recorded entry and
+clearance. Live submits them through Sender's managed marker command.
+Sender checks live travel, moves from the current position to the first
+stroke at clearance, lowers to work Z zero, and runs the program. Sender
+returns raised to work X0 Y0 and Live verifies the return against the
+approved plan. [Managed marker contract](contracts/first-plot.md#approval-and-submission)
 
-Live requires the target machine profile at plot compile time so mill_ui validates the contour against its XY envelope. A local shop registry resolves a physical machine ID into a pinned mill_ui profile. The [machine selection contract](contracts/first-plot.md#machine-selection) records how the profile travels from compilation into approval.
+Live requires the target machine profile at plot compile time. A local shop
+registry resolves a physical machine ID into a pinned mill_ui profile.
+Compile and approve legacy fixed-height plots again before submitting them.
+[Machine selection contract](contracts/first-plot.md#machine-selection)
 
-[Upstream mill_ui plot output](https://github.com/qprime/mill_ui/issues/254) owns the CLI and G-code contract. The [Live integration contract](https://github.com/qprime/sentinel-live/issues/4) records the supported invocation once available, and the [first plot ticket](https://github.com/qprime/sentinel-live/issues/8) owns the end-to-end check.
+[Live pen integration](https://github.com/qprime/sentinel-live/issues/19)
 
 ## Open decisions
 
 The [first plot integration contract](contracts/first-plot.md) proposes explicit compiler and workspace configuration, per-compile output, and a Pi-side Sender handoff. Issue [#4](https://github.com/qprime/sentinel-live/issues/4) tracks review of those choices.
 
-**Multi-`.nc`-per-part → how a job reaches the sender.** mill_ui emits `.nc` files per pass and `sentinel-sender run` takes one file. Options include combining passes into one stream or submitting them in sequence with tool changes. The first fixed-Z plot uses one contour and one file.
+**Multi-`.nc`-per-part → how a job reaches the sender.** mill_ui emits `.nc` files per milling pass and `sentinel-sender run` takes one file. Options include combining passes into one stream or submitting them in sequence with tool changes. Pen plots use one program per job.
 
 ## Integration dependencies
 
 - **[6] Send glue** uses SentinelSender's machine commands and controller status. Job submission uses `sentinel-sender run FILE --json`. Confirm the installed CLI and service before integration.
 - **[7] Verify** consumes SentinelSender's structured results. Confirm the fields for sent lines, final state, and alarms against the current contract when specifying verification.
-- **Simulation** exercises fixed-Z submission and direct commands through Sender on an isolated GRBL pseudo-terminal. The later trace verification stage requires simulator trace export.
+- **Simulation** exercises managed pen submission and direct commands through Sender on an isolated GRBL pseudo-terminal.
 
 ## Build order
 

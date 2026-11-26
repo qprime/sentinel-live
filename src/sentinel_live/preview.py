@@ -11,6 +11,7 @@ from xml.etree.ElementTree import Element, ParseError, parse
 
 from PIL import Image, ImageDraw, ImageFont
 
+from sentinel_live.pen_review import PenReview
 from sentinel_live.shop import Bounds, Machine, Observation, Point, SetupSource, ShopSetup
 
 _SIZE = (1920, 1080)
@@ -80,37 +81,34 @@ class PreviewSetup:
 
 
 @dataclass(frozen=True)
-class _Contour:
-    points: tuple[Point, ...]
-    stroke_mm: float
-    radius_mm: float | None = None
+class _Marks:
+    strokes: tuple[tuple[Point, ...], ...]
+    width_mm: float
 
     @property
     def bounds(self) -> Bounds:
-        if self.radius_mm is not None:
-            center = self.points[0]
-            return Bounds(
-                center.x_mm - self.radius_mm,
-                center.y_mm - self.radius_mm,
-                center.x_mm + self.radius_mm,
-                center.y_mm + self.radius_mm,
-            )
+        half_width = self.width_mm / 2
         return Bounds(
-            min(point.x_mm for point in self.points),
-            min(point.y_mm for point in self.points),
-            max(point.x_mm for point in self.points),
-            max(point.y_mm for point in self.points),
+            min(point.x_mm for stroke in self.strokes for point in stroke) - half_width,
+            min(point.y_mm for stroke in self.strokes for point in stroke) - half_width,
+            max(point.x_mm for stroke in self.strokes for point in stroke) + half_width,
+            max(point.y_mm for stroke in self.strokes for point in stroke) + half_width,
         )
 
 
-def _positive(element: Element, attribute: str) -> float:
-    value = float(element.get(attribute, "nan"))
-    if not isfinite(value) or value <= 0:
-        raise ValueError(f"Plot SVG requires a positive {attribute}")
-    return value
+def _read_stroke(element: Element) -> tuple[Point, ...]:
+    if element.tag != f"{_NS}polyline" or element.get("transform") is not None:
+        raise ValueError("Pen SVG requires work-coordinate polylines")
+    points: list[Point] = []
+    for pair in element.get("points", "").split():
+        x, y = pair.split(",")
+        points.append(Point(float(x), float(y)))
+    if len(points) < 2:
+        raise ValueError("Pen SVG stroke requires at least two points")
+    return tuple(points)
 
 
-def _read_contour(blueprint: Path) -> _Contour:
+def _read_marks(blueprint: Path, pen: PenReview) -> _Marks:
     try:
         root = parse(blueprint).getroot()
     except ParseError as error:
@@ -120,30 +118,21 @@ def _read_contour(blueprint: Path) -> _Contour:
     if (
         root.tag != f"{_NS}svg"
         or len(groups) != 1
-        or len(groups[0]) != 1
+        or len(groups[0]) == 0
         or any(child.tag not in expected_children for child in root)
     ):
-        raise ValueError("Plot SVG must contain one work-coordinate outline")
+        raise ValueError("Pen SVG must contain a group of work-coordinate strokes")
     group = groups[0]
     # mill_ui stores G54 points in the group and flips Y for standalone SVG display.
     transform = _PLOT_TRANSFORM.fullmatch(group.get("transform", ""))
     if transform is None or not isfinite(float(transform[1])) or root.get("transform") is not None:
         raise ValueError("Plot SVG is missing the expected mill_ui work-coordinate transform")
-    shape = group[0]
-    if shape.get("transform") is not None:
-        raise ValueError("Plot SVG outline uses an unsupported local transform")
-    stroke = _positive(group, "stroke-width")
-    if shape.tag == f"{_NS}circle":
-        center = Point(float(shape.get("cx", "nan")), float(shape.get("cy", "nan")))
-        return _Contour((center,), stroke, _positive(shape, "r"))
-    if shape.tag == f"{_NS}polygon":
-        points: list[Point] = []
-        for pair in shape.get("points", "").split():
-            x, y = pair.split(",")
-            points.append(Point(float(x), float(y)))
-        if len(points) >= 3:
-            return _Contour(tuple(points), stroke)
-    raise ValueError("Plot SVG requires a circle or a polygon with at least three points")
+    if float(group.get("stroke-width", "nan")) != pen.mark_width_mm:
+        raise ValueError("Pen SVG stroke width does not match the pen review")
+    strokes = tuple(_read_stroke(element) for element in group)
+    if strokes[0][0] != pen.entry:
+        raise ValueError("Pen SVG start does not match the pen review")
+    return _Marks(strokes, pen.mark_width_mm)
 
 
 @dataclass(frozen=True)
@@ -232,21 +221,37 @@ def _draw_origin(draw: ImageDraw.ImageDraw, view: _View) -> None:
         )
 
 
-def _draw_contour(draw: ImageDraw.ImageDraw, view: _View, contour: _Contour) -> None:
-    stroke = max(1, round(contour.stroke_mm * view.pixels_per_mm))
-    if contour.radius_mm is not None:
-        draw.ellipse(view.box(contour.bounds), outline=_CONTOUR, width=stroke)
-        return
-    points = tuple(view.xy(point.x_mm, point.y_mm) for point in contour.points)
-    draw.line((*points, points[0]), fill=_CONTOUR, width=stroke, joint="curve")
+def _draw_marks(draw: ImageDraw.ImageDraw, view: _View, marks: _Marks) -> None:
+    width = max(1, round(marks.width_mm * view.pixels_per_mm))
+    radius = (width - 1) / 2
+    for stroke in marks.strokes:
+        points = tuple(view.xy(point.x_mm, point.y_mm) for point in stroke)
+        draw.line(points, fill=_CONTOUR, width=width, joint="curve")
+        for x, y in (points[0], points[-1]):
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=_CONTOUR)
 
 
-def _draw_key(draw: ImageDraw.ImageDraw, setup: PreviewSetup, step: float) -> None:
+def _draw_key(draw: ImageDraw.ImageDraw, setup: PreviewSetup, step: float, pen: PenReview) -> None:
     title_font = ImageFont.load_default(size=38)
     label_font = ImageFont.load_default(size=24)
     draw.text((_MARGIN, 28), setup.machine.machine_id, font=title_font, fill=_TEXT)
     draw.text(
         (_MARGIN, 74), f"Work coordinates · grid {step:g} mm", font=label_font, fill=_TRAVEL_EDGE
+    )
+    right = _SIZE[0] - _MARGIN
+    draw.text(
+        (right, 39),
+        f"{pen.tool_name} · {pen.mark_width_mm:g} mm",
+        font=label_font,
+        fill=_TEXT,
+        anchor="ra",
+    )
+    draw.text(
+        (right, 74),
+        f"G54 entry X{pen.entry.x_mm:g} Y{pen.entry.y_mm:g} · clearance Z{pen.clearance_mm:g} mm",
+        font=label_font,
+        fill=_TRAVEL_EDGE,
+        anchor="ra",
     )
     x = _MARGIN
     for label, fill, edge in (
@@ -259,10 +264,10 @@ def _draw_key(draw: ImageDraw.ImageDraw, setup: PreviewSetup, step: float) -> No
         x += round(label_font.getlength(label)) + 76
 
 
-def render_preview(blueprint: Path, destination: Path, setup: PreviewSetup) -> None:
-    contour = _read_contour(blueprint)
+def render_preview(blueprint: Path, destination: Path, setup: PreviewSetup, pen: PenReview) -> None:
+    marks = _read_marks(blueprint, pen)
     travel = setup.travel
-    areas = (travel, setup.stock, contour.bounds, Bounds(0, 0, 0, 0))
+    areas = (travel, setup.stock, marks.bounds, Bounds(0, 0, 0, 0))
     view = _View.fit(
         Bounds(
             min(box.x_min_mm for box in areas),
@@ -278,9 +283,9 @@ def render_preview(blueprint: Path, destination: Path, setup: PreviewSetup) -> N
         draw.rectangle(frame, fill=_TRAVEL)
         _draw_material(draw, view, setup.stock, step)
         draw.rectangle(frame, outline=_TRAVEL_EDGE, width=3)
-        _draw_contour(draw, view, contour)
+        _draw_marks(draw, view, marks)
         _draw_origin(draw, view)
-        _draw_key(draw, setup, step)
+        _draw_key(draw, setup, step, pen)
         _write_png(image, destination)
 
 

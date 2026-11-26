@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from threading import Barrier
 
@@ -11,6 +13,8 @@ import pytest
 from sentinel_live.approval import PartApproval, prepare_review
 from sentinel_live.cli import main
 from sentinel_live.compile import CompileOutcome, CompileResult
+from sentinel_live.modes import PartMode
+from sentinel_live.pen_review import read_pen_review
 from sentinel_live.revision import load_compile, record_compile
 from sentinel_live.submit import SenderEndpoint, send_part
 
@@ -139,6 +143,80 @@ def _send(revision: Path, sender: Path, approval: str | None = None) -> list[str
 def _calls(sender: Path) -> list[str]:
     log = sender.parent / "calls"
     return log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.mark.parametrize(
+    "change", ["record", "missing", "unsupported", "mismatch", "legacy", "target", "nc", "svg"]
+)
+def test_invalid_pen_approval_makes_no_sender_calls(
+    tmp_path: Path, sender: Path, capsys: pytest.CaptureFixture[str], change: str
+) -> None:
+    output = tmp_path / "pen-job" / "output"
+    output.mkdir(parents=True)
+    program, svg, record = (output / f"part.plot.{suffix}" for suffix in ("nc", "svg", "json"))
+    program.write_bytes(PROGRAM)
+    svg.write_text("<svg/>")
+    fields = {
+        "schema_version": 1,
+        "machine_profile": "plotter-model",
+        "program": program.name,
+        "preview": svg.name,
+        "tool_id": "fine",
+        "tool_name": "Fine pen",
+        "mark_width_mm": 0.5,
+        "entry_xy_mm": [1, 2],
+        "start_z_mm": 0,
+        "clearance_mm": 5,
+        "work_coordinate_system": "G54",
+        "spindle": "off",
+    }
+    record.write_text(json.dumps(fields))
+    pen = read_pen_review(program, svg, machine_profile="plotter-model", tool_id="fine")
+    result = CompileResult(
+        CompileOutcome.READY,
+        output,
+        (program,),
+        (svg,),
+        mode=PartMode.PLOT,
+        machine_profile="plotter-model",
+        pen_review=pen,
+    )
+    revision = output.parent
+    record_compile(replace(result, pen_review=None) if change == "legacy" else result)
+    if change == "legacy":
+        record.unlink()
+        code, _ = _call(capsys, "review", str(revision), "--machine-id", "plotter")
+        assert code == 1
+        approval = "previously-approved-fixed-height"
+    else:
+        code, review = _call(capsys, "review", str(revision), "--machine-id", "plotter")
+        assert code == 0 and review["pen_review"] == pen.fields()
+        approval = str(review["approval_id"])
+
+    command = _send(revision, sender, approval)
+    if change == "missing":
+        record.unlink()
+    if change == "target":
+        command[command.index("--machine-id") + 1] = "other-plotter"
+    if change == "nc":
+        program.write_bytes(b"G1 X3\n")
+    if change == "svg":
+        svg.write_text("<svg id='changed'/>")
+    if change in ("record", "unsupported", "mismatch"):
+        if change == "unsupported":
+            fields["schema_version"] = 2
+        elif change == "mismatch":
+            fields["tool_id"] = "other-pen"
+        # A byte-level change also invalidates approval when reviewed values stay the same.
+        record.write_text(json.dumps(fields, indent=2))
+        if change == "record":
+            compile_record = revision / "compile.json"
+            metadata = json.loads(compile_record.read_text())
+            metadata["pen_review_sha256"] = sha256(record.read_bytes()).hexdigest()
+            compile_record.write_text(json.dumps(metadata))
+    code, reply = _call(capsys, *command)
+    assert code == 1 and reply["outcome"] == "rejected"
+    assert _calls(sender) == []
 
 
 def test_approved_revision_stages_exact_bytes_and_runs_once(

@@ -32,6 +32,8 @@ from sentinel_live.work_setup import WorkSetup, WorkSetupKey
 
 COMPILER = """
 import argparse
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -40,7 +42,8 @@ parser.add_argument("--input", type=Path, required=True)
 parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--machine")
 parser.add_argument("--plot", action="store_true")
-parser.add_argument("--plot-stroke-width", type=float)
+parser.add_argument("--pen")
+parser.add_argument("--plot-clearance", type=float)
 parser.add_argument("--plot-svg-stroke")
 args = parser.parse_args()
 case = args.input.read_text()
@@ -54,15 +57,28 @@ if case == "crash":
     sys.exit(1)
 if case == "genmitsu-plot" and (not args.plot or args.machine != "genmitsu_4040_pro"):
     sys.exit(1)
-if args.plot and case in ("plot-compiler", "genmitsu-plot"):
+if args.plot and (
+    case in ("plot-compiler", "genmitsu-plot", "no-plot-json")
+    or case.startswith(("layout:", "pen-record:"))
+):
     (args.out / "part.plot.nc").write_text("G1 X2")
-    (args.out / "part.plot.svg").write_text(
-        f"<svg stroke-width='{args.plot_stroke_width}' id='{args.plot_svg_stroke}'/>"
+    svg = (
+        case.removeprefix("layout:") if case.startswith("layout:")
+        else f"<svg id='{args.plot_svg_stroke}'/>"
     )
-    sys.exit(0)
-if args.plot and case.startswith("layout:"):
-    (args.out / "part.plot.nc").write_text("G21\\nG90\\nG54\\nM2\\n")
-    (args.out / "part.plot.svg").write_text(case.removeprefix("layout:"))
+    (args.out / "part.plot.svg").write_text(svg)
+    match = re.search(r'points="([-\\d.]+),([-\\d.]+)', svg)
+    record = dict(
+        schema_version=1, machine_profile=args.machine, program="part.plot.nc",
+        preview="part.plot.svg", tool_id=args.pen, tool_name="Test Pen", mark_width_mm=1,
+        entry_xy_mm=[float(match[1]), float(match[2])] if match else [1, 2],
+        clearance_mm=5 if args.plot_clearance is None else args.plot_clearance,
+        start_z_mm=0, work_coordinate_system="G54", spindle="off",
+    )
+    if case.startswith("pen-record:"):
+        record.update(json.loads(case.removeprefix("pen-record:")))
+    if case != "no-plot-json":
+        (args.out / "part.plot.json").write_text(json.dumps(record))
     sys.exit(0)
 if case != "no-program":
     (args.out / "program.nc").write_text("" if case == "empty" else "G1 X2")
@@ -155,15 +171,51 @@ def test_plot_uses_explicit_compiler_mode_and_matching_outputs(
     source, config = workspace
     config = replace(config, machine_profile="genmitsu_4040_pro")
     source.write_text("plot-compiler")
-    ready = compile_pml(source, config, plot=PlotOptions(0.5, "chosen-outline"))
+    ready = compile_pml(source, config, plot=PlotOptions("test-pen", 3.5, "chosen-outline"))
     assert ready.outcome is CompileOutcome.READY
     assert ready.mode is PartMode.PLOT
     assert ready.machine_profile == "genmitsu_4040_pro"
-    assert ready.blueprints[0].read_text() == "<svg stroke-width='0.5' id='chosen-outline'/>"
+    assert ready.blueprints[0].read_text() == "<svg id='chosen-outline'/>"
+    assert ready.pen_review is not None
+    assert ready.pen_review.tool_id == "test-pen"
+    assert ready.pen_review.mark_width_mm == 1
+    assert ready.pen_review.clearance_mm == 3.5
     source.write_text("valid")
-    wrong_mode = compile_pml(source, config, plot=PlotOptions())
+    wrong_mode = compile_pml(source, config, plot=PlotOptions("test-pen"))
     assert wrong_mode.outcome is CompileOutcome.ERROR
     assert not wrong_mode.programs and not wrong_mode.blueprints
+
+
+@pytest.mark.parametrize(
+    ("override", "diagnostic"),
+    [
+        (None, "Missing Mill UI .plot.json"),
+        ({"schema_version": 2}, "Unsupported pen review schema"),
+        ({"schema_version": True}, "Unsupported pen review schema"),
+        ({"tool_id": "other-pen"}, "tool_id does not match"),
+        ({"machine_profile": "other-machine"}, "machine_profile does not match"),
+        ({"program": "other.plot.nc"}, "program does not match"),
+        ({"preview": "other.plot.svg"}, "preview does not match"),
+        ({"entry_xy_mm": [True, 2]}, "finite entry X"),
+        ({"mark_width_mm": 0}, "positive mark width"),
+        ({"clearance_mm": float("inf")}, "finite clearance"),
+        ({"start_z_mm": 1}, "start at work Z zero"),
+        ({"work_coordinate_system": "G55"}, "requires G54"),
+        ({"spindle": "on"}, "requires G54 and spindle off"),
+    ],
+)
+def test_plot_requires_a_valid_matching_pen_record(
+    workspace: tuple[Path, CompileConfig], override: dict[str, object] | None, diagnostic: str
+) -> None:
+    source, config = workspace
+    config = replace(config, machine_profile="genmitsu_4040_pro")
+    source.write_text("no-plot-json" if override is None else "pen-record:" + json.dumps(override))
+    result = compile_pml(source, config, plot=PlotOptions("test-pen"))
+    assert result.outcome is CompileOutcome.ERROR
+    assert result.returncode == 0
+    assert diagnostic in result.diagnostic
+    assert result.programs == result.blueprints == ()
+    assert result.pen_review is None
 
 
 def test_plot_requires_an_explicit_profile_before_compiling(
@@ -171,7 +223,7 @@ def test_plot_requires_an_explicit_profile_before_compiling(
 ) -> None:
     source, config = workspace
     source.write_text("plot-compiler")
-    result = compile_pml(source, config, plot=PlotOptions())
+    result = compile_pml(source, config, plot=PlotOptions("test-pen"))
     assert result.outcome is CompileOutcome.ERROR
     assert "requires --machine" in result.diagnostic
     assert not config.jobs_root.exists()
@@ -183,7 +235,7 @@ def test_plot_approval_binds_the_compiled_profile(workspace: tuple[Path, Compile
     source, config = workspace
     config = replace(config, machine_profile="genmitsu_4040_pro")
     source.write_text("plot-compiler")
-    result = compile_pml(source, config, plot=PlotOptions())
+    result = compile_pml(source, config, plot=PlotOptions("test-pen"))
     review = prepare_review(result, "shop-genmitsu")
     approval = confirm_review(review, approved=True)
     assert review.machine_profile == "genmitsu_4040_pro"
@@ -235,6 +287,8 @@ def test_compile_cli_passes_explicit_plot_machine(
                 "--jobs",
                 str(config.jobs_root),
                 "--plot",
+                "--pen",
+                "test-pen",
                 "--machine",
                 "genmitsu_4040_pro",
             ]
@@ -276,6 +330,8 @@ def test_registry_plot_checks_profile_and_binds_review_to_physical_machine(
         "--jobs",
         str(config.jobs_root),
         "--plot",
+        "--pen",
+        "test-pen",
         "--machine-registry",
         str(registry),
         "--machine-id",
@@ -290,7 +346,7 @@ def test_registry_plot_checks_profile_and_binds_review_to_physical_machine(
     assert result["machine_id"] == "lab-genmitsu"
     assert result["machine_profile_sha256"] == digest
     config = replace(config, machine_selection=MachineSelection(registry, "lab-genmitsu"))
-    compiled = compile_pml(source, config, plot=PlotOptions())
+    compiled = compile_pml(source, config, plot=PlotOptions("test-pen"))
     approval = confirm_review(prepare_review(compiled, "lab-genmitsu"), approved=True)
     assert approval_matches(approval, compiled, "lab-genmitsu")
     assert not approval_matches(approval, compiled, "another-genmitsu")
@@ -299,7 +355,7 @@ def test_registry_plot_checks_profile_and_binds_review_to_physical_machine(
     )
 
     profile.write_bytes(b"name: changed machine\n")
-    rejected = compile_pml(source, config, plot=PlotOptions())
+    rejected = compile_pml(source, config, plot=PlotOptions("test-pen"))
     assert rejected.outcome is CompileOutcome.ERROR
     assert "differs from the registry" in rejected.diagnostic
     assert rejected.output_dir is None
@@ -347,6 +403,8 @@ def preview_args(workspace: tuple[Path, CompileConfig]) -> list[str]:
         "--jobs",
         str(config.jobs_root),
         "--plot",
+        "--pen",
+        "test-pen",
         "--machine-registry",
         str(registry),
         "--machine-id",
@@ -361,7 +419,7 @@ def test_compile_previews_the_named_setup_and_revised_plot(
     key.save(WorkSetup(_PREVIEW_MACHINE, key.name, _PREVIEW_ORIGIN, _PREVIEW_STOCK))
     args = [*preview_args, "--work-setup", key.name, "--setups", str(tmp_path)]
     source = Path(args[1])
-    source.write_text("layout:" + _plot_svg('<polygon points="30,40 50,40 50,65 30,65"/>'))
+    source.write_text("layout:" + _plot_svg('<polyline points="30,40 50,40 50,65"/>'))
 
     assert main(args) == 0
     first = json.loads(capsys.readouterr().out)
@@ -381,7 +439,7 @@ def test_compile_previews_the_named_setup_and_revised_plot(
         assert image.getpixel((585, 250)) == ImageColor.getrgb(_TRAVEL)
         assert image.getpixel((555, 720)) == ImageColor.getrgb(_CONTOUR)
 
-    source.write_text("layout:" + _plot_svg('<polygon points="70,80 90,80 90,105 70,105"/>'))
+    source.write_text("layout:" + _plot_svg('<polyline points="70,80 90,80 90,105"/>'))
     assert main(args) == 0
     revised = json.loads(capsys.readouterr().out)
     revised_png = Path(revised["preview"]["png"])
@@ -400,11 +458,14 @@ def test_compile_previews_the_named_setup_and_revised_plot(
     assert not (Path(failed["revision"]) / "preview.png").exists()
 
 
-def test_compile_previews_a_circle_using_the_shop_snapshot(
+def test_compile_previews_open_and_disconnected_strokes_using_the_shop_snapshot(
     preview_args: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     source = Path(preview_args[1])
-    source.write_text("layout:" + _plot_svg('<circle cx="40" cy="50" r="10"/>'))
+    source.write_text(
+        "layout:"
+        + _plot_svg('<polyline points="30,40 50,40 50,55"/><polyline points="60,55 70,55"/>')
+    )
     snapshot = tmp_path / "shop.json"
     setup = ShopSetup(
         machine=Observation(Machine(_PREVIEW_MACHINE, _PREVIEW_TRAVEL), SetupSource.CONFIGURATION),
@@ -416,8 +477,11 @@ def test_compile_previews_a_circle_using_the_shop_snapshot(
     assert main(args) == 0
     result = json.loads(capsys.readouterr().out)
     with Image.open(result["preview"]["png"]) as image:
-        assert image.getpixel((555, 660)) == ImageColor.getrgb(_CONTOUR)
-        assert image.getpixel((555, 690)) != ImageColor.getrgb(_CONTOUR)
+        assert image.getpixel((555, 720)) == ImageColor.getrgb(_CONTOUR)
+        assert image.getpixel((585, 690)) == ImageColor.getrgb(_CONTOUR)
+        assert image.getpixel((555, 698)) != ImageColor.getrgb(_CONTOUR)
+        assert image.getpixel((600, 675)) != ImageColor.getrgb(_CONTOUR)
+        assert image.getpixel((630, 675)) == ImageColor.getrgb(_CONTOUR)
 
     write_setup(snapshot, replace(setup, stock=None))
     assert main(args) == 0
@@ -456,7 +520,7 @@ def test_compile_previews_a_circle_using_the_shop_snapshot(
     assert main(args) == 0
     malformed = json.loads(capsys.readouterr().out)
     assert malformed["preview"]["outcome"] == "unavailable"
-    assert "one work-coordinate outline" in malformed["preview"]["diagnostic"]
+    assert "group of work-coordinate strokes" in malformed["preview"]["diagnostic"]
     assert not (Path(malformed["revision"]) / "preview.png").exists()
 
 

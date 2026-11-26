@@ -1,8 +1,8 @@
 # Sentinel Live roadmap
 
-## First milestone · fixed-Z rectangle
+## First milestone · pen-drawn rectangle
 
-Compile a PML rectangle with mill_ui's fixed-Z plot output. Approve the SVG, G54 contour entry, and retract height, then run the outline in Sender's managed marker mode. Verify the raised approach, drawing at work Z zero, and raised return to work XY zero in simulation and on the supervised Genmitsu. [Fixed-Z contract](design.md#fixed-z-plotting) · [Issue #8](https://github.com/qprime/sentinel-live/issues/8)
+Compile a PML rectangle with Mill UI's pen output. Approve the SVG, G54 entry, and clearance, then run the outline in Sender's managed marker mode. Verify the raised approach, drawing at work Z zero, and raised return to work XY zero in simulation and on the supervised Genmitsu. [Pen plotting](design.md#pen-plotting) · [Issue #8](https://github.com/qprime/sentinel-live/issues/8)
 
 ## Follow-on · homing and compass rose
 
@@ -15,7 +15,7 @@ after the operator approves its blueprint. [Issue #9](https://github.com/qprime/
 The process test compiles the original MDF engraving recipe using mill_ui's
 `altmill_4x4` planning profile and submits one program to a simulated GRBL
 controller. The program uses Z motion and spindle commands in simulation.
-The fixed-Z pen demonstration is the supervised rectangle in #8.
+The supervised pen demonstration is the rectangle in #8.
 [Original compass rose recipe](https://github.com/qprime/mill_ui/blob/5689616557e2798b3b284be5660297face962d0c/docs/recipes/79_radial_compass_rose/example.pml.yml) · [Simulation test](contracts/first-plot.md#simulation-and-acceptance)
 
 The home and send steps each emit a Live JSON result. The combined test
@@ -51,4 +51,4 @@ changing. Its recipe set already covers nesting, finger joints, dogbones,
 tenons, heightfields, surface facing, engraved text, and multi-sheet
 assemblies.
 
-The fixed-Z workflow can compile additional PML shapes and one full-scale box panel. The generated blueprint input can select one closed outline by SVG path ID. Later work includes choosing which annotations to draw and how to travel between disconnected contours in a full assembly plot. An engraving trial can use a spring-loaded engraver at one depth.
+The pen workflow can compile additional PML shapes and a full-scale box panel. The generated blueprint input can select one closed outline by SVG path ID. Later work includes choosing which annotations to draw in a full assembly plot. An engraving trial can use a spring-loaded engraver at one depth.

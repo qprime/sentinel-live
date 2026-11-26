@@ -11,7 +11,7 @@ The Python package compiles parts, records review of the exact artifacts, and su
 
 The five design layers are conversation, shop state, early feasibility, PML, and compilation. Shop state records the machine, stock, tool, work zero, and fixtures. The early check uses that setup to identify constraints while the operator is still describing the job. mill_ui performs its own validation during compilation. The [design](docs/design.md) shows how approval, sending, and verification fit after compilation.
 
-The [roadmap](docs/roadmap.md) starts with a fixed-Z rectangle in simulation and on supervised hardware. The home-and-compass-rose demonstration follows. Projection, camera checks, and cut monitoring belong to the broader Sentinel system.
+The [roadmap](docs/roadmap.md) starts with a pen-drawn rectangle in simulation and on supervised hardware. The home-and-compass-rose demonstration follows. Projection, camera checks, and cut monitoring belong to the broader Sentinel system.
 
 ## Dependencies
 
@@ -30,13 +30,13 @@ sentinel-live compile part.pml.yml --mill-ui ~/Code/mill_ui \
   --python ~/Code/mill_ui/.venv/bin/python --jobs ./jobs
 ```
 
-Add `--plot --machine genmitsu_4040_pro` for fixed-Z output on the Genmitsu. Use `--machine altmill_4x4` for the AltMill. Live requires an explicit mill_ui profile for plots and includes the selected `machine_profile` in its JSON result. `--plot-stroke-width 0.5` sets a 0.5 mm preview stroke.
+Add `--plot --pen whiteboard-fine --machine genmitsu_4040_pro` for pen output on the Genmitsu. Use `--machine altmill_4x4` for the AltMill. Choose the installed pen by its Mill UI tool ID. The pen configuration supplies the mark width. Use `--plot-clearance MM` to override the sheet or machine clearance.
 
-For a shop machine, use its installed ID from a local copy of the [TenneCNC machine registry](https://github.com/qprime/tennecnc-machines). Add `--plot --machine-registry /path/to/machines.toml --machine-id genmitsu-4040` to the compile command. Live resolves the model and checks the mill_ui profile's SHA-256 before compiling. The result includes `machine_id` and `machine_profile_sha256` for review. See the [machine selection contract](docs/contracts/first-plot.md#machine-selection).
+For a shop machine, use its installed ID from a local copy of the [TenneCNC machine registry](https://github.com/qprime/tennecnc-machines). Pass `--machine-registry /path/to/machines.toml --machine-id genmitsu-4040` in place of `--machine`. Live resolves the model and checks the mill_ui profile's SHA-256 before compiling. The result includes `machine_id` and `machine_profile_sha256` for review. See the [machine selection contract](docs/contracts/first-plot.md#machine-selection).
 
-To plot one path from a generated mill_ui blueprint, use the SVG as the input and pass `--plot --machine <profile> --plot-svg-stroke <path-id>`. The preview shows the selected outline at its physical scale.
+To plot one path from a generated mill_ui blueprint, use the SVG as input and add `--plot-svg-stroke <path-id>` to the pen compile. The preview shows the selected outline at its physical scale.
 
-For a managed marker plot, add `--managed marker --entry-x X --entry-y Y --retract-z Z` to both `review` and `send`. Use the preview's G54 contour start and approve the clearance for the installed setup. Sender handles the approach and raised return to work XY zero, and Live verifies the returned position. [First plot contract](docs/contracts/first-plot.md#marker-setup)
+Use a Mill UI checkout with the [pen tool interface](https://github.com/qprime/mill_ui/issues/258). Live's `pen_review` result gives the pen, mark width, first-stroke G54 XY, and work clearance. Recompile and approve any legacy fixed-height plot before sending it.
 
 Use `sentinel-live verify --help` for saved Sender JSON replies and `sentinel-live check-command --help` for checks against a saved status reply. `check-part` accepts a [saved shop snapshot](docs/design.md#shop-setup-and-early-feasibility) and XY bounds in work coordinates. These commands operate on local files.
 
@@ -47,7 +47,7 @@ Compile for the installed machine and pass a material setup to save a
 named setup created in [Save and reuse a work setup](#save-and-reuse-a-work-setup).
 
 ```sh
-sentinel-live compile part.pml.yml --plot --mill-ui ~/Code/mill_ui \
+sentinel-live compile part.pml.yml --plot --pen whiteboard-fine --mill-ui ~/Code/mill_ui \
   --python ~/Code/mill_ui/.venv/bin/python --jobs ./jobs \
   --machine-registry ~/Code/tennecnc-machines/machines.toml \
   --machine-id genmitsu-4040 --work-setup whiteboard
@@ -157,9 +157,13 @@ fixture locations remain unknown and feasibility asks for confirmation.
 
 ## Review and submit one part
 
-Use the `revision` from a successful `compile` result. Review the SVG at the
-reported `blueprint` path and confirm the target machine and mode. Supply the
-reported `approval_id` only after the operator approves that exact revision.
+Pass the `revision` from a successful `compile` to `review`. Open the SVG at
+the reported `blueprint` path and confirm the target machine and mode. For a pen
+plot, confirm the installed pen, touched-off G54, and physical clearance
+against `pen_review`. Live takes the managed entry and clearance from that
+record. Sender approaches the first stroke from the current position and
+returns raised to work X0 Y0. Supply the `approval_id` only after the
+operator approves that exact revision.
 
 Run Live on Skytech or another Linux workstation. For the Genmitsu lab setup,
 use the `cncpi` OpenSSH alias and the Pi's private Sender socket.

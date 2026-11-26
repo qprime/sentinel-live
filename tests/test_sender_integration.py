@@ -9,17 +9,19 @@ import tty
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic, sleep
-from xml.etree import ElementTree
 
 import pytest
+from PIL import Image, ImageColor
 
 from sentinel_live.approval import prepare_review
 from sentinel_live.cli import main
 from sentinel_live.modes import PartMode
+from sentinel_live.preview import _CONTOUR
 from sentinel_live.revision import load_compile
 from sentinel_live.shop import (
     Bounds,
@@ -77,6 +79,7 @@ class FakeGrbl:
         self.offset = {"X": setup.work_zero_xy, "Y": setup.work_zero_xy, "Z": setup.work_zero_z}
         self.manual: list[str] = []
         self.program: list[str] = []
+        self.program_motion: list[tuple[str, tuple[float, ...]]] = []
         self.managed_trace: list[str] = []
 
     def run(self) -> None:
@@ -152,9 +155,21 @@ class FakeGrbl:
                 coordinates = dict(re.findall(r"([XYZ])(-?[\d.]+)", line))
                 for axis, value in coordinates.items():
                     self.position[axis] = float(value) + self.offset[axis]
+                self.program_motion.append(
+                    (line, tuple(self.position[axis] - self.offset[axis] for axis in "XYZ"))
+                )
             self.reply("ok\n")
         elif line:
             self.reply("error:20\n")
+
+
+def _program_blocks(program: bytes) -> list[str]:
+    # The real Sender strips comments and spaces before transmitting.
+    expected = [
+        re.sub(r"\s+", "", re.sub(r"\([^()]*\)|;.*", "", line))
+        for line in program.decode("ascii").splitlines()
+    ]
+    return [line for line in expected if line]
 
 
 def _live(capsys: pytest.CaptureFixture[str], *args: str, code: int = 0) -> dict[str, object]:
@@ -274,22 +289,22 @@ def test_managed_marker_approval_and_raised_return(
         "--jobs",
         str(tmp_path / "jobs"),
         "--plot",
+        "--pen",
+        "whiteboard-fine",
+        "--plot-clearance",
+        "10",
         "--machine",
         "genmitsu_4040_pro",
     ]
     compiled = _live(capsys, *compile_args)
     revision = str(compiled["revision"])
-    preview_start = ElementTree.parse(compiled["blueprints"][0]).findtext("{*}text")
-    assert preview_start is not None
-    start = re.fullmatch(r"Start G54 X([\d.]+) Y([\d.]+) mm", preview_start)
-    assert start is not None
-    entry_x, entry_y = start.groups()
-    entry = ["--managed", "marker", "--entry-x", entry_x, "--entry-y", entry_y]
-    marker = [*entry, "--retract-z", "10"]
+    entry_x, entry_y = compiled["pen_review"]["entry_xy_mm"]
+    assert (entry_x, entry_y) == (8, 9)
     target = ["--machine-id", MACHINE_ID]
-    review = _live(capsys, "review", revision, *target, *marker)
+    review = _live(capsys, "review", revision, *target)
+    assert review["pen_review"] == compiled["pen_review"]
     assert review["managed"] == "marker"
-    assert review["entry_work_mm"] == {"x": float(entry_x), "y": float(entry_y)}
+    assert review["entry_work_mm"] == {"x": entry_x, "y": entry_y}
     assert review["retract_z_mm"] == 10
 
     ssh = loopback_ssh(tmp_path / "ssh", monkeypatch) if transport == "ssh" else nullcontext()
@@ -314,26 +329,19 @@ def test_managed_marker_approval_and_raised_return(
         original_manual = grbl.manual.copy()
 
         approval = ["--approve", str(review["approval_id"])]
-        wrong_entry = [*marker]
-        wrong_entry[3] = str(float(entry_x) + 1)
-        for changed in ([], [*entry, "--retract-z", "9"], wrong_entry):
-            changed_review = _live(capsys, "review", revision, *target, *changed)
-            assert changed_review["approval_id"] != review["approval_id"]
-            result = _live(capsys, "send", revision, *options, *approval, *changed, code=1)
-            assert result["outcome"] == "rejected"
-        result = _live(capsys, "send", revision, *options, *marker, code=1)
+        result = _live(capsys, "send", revision, *options, code=1)
         assert result["outcome"] == "rejected"
         assert not (Path(revision) / "submission").exists()
 
-        unsafe_revision = str(_live(capsys, *compile_args)["revision"])
-        unsafe = [*entry, "--retract-z", "16"]
-        unsafe_review = _live(capsys, "review", unsafe_revision, *target, *unsafe)
+        unsafe_args = [*compile_args]
+        unsafe_args[unsafe_args.index("--plot-clearance") + 1] = "16"
+        unsafe_revision = str(_live(capsys, *unsafe_args)["revision"])
+        unsafe_review = _live(capsys, "review", unsafe_revision, *target)
         unsafe_result = _live(
             capsys,
             "send",
             unsafe_revision,
             *options,
-            *unsafe,
             "--approve",
             str(unsafe_review["approval_id"]),
             code=1,
@@ -342,13 +350,17 @@ def test_managed_marker_approval_and_raised_return(
         assert grbl.manual == original_manual and not grbl.program
         assert grbl.position == {"X": 10, "Y": 12, "Z": -15}
 
-        result = _live(capsys, "send", revision, *options, *approval, *marker)
+        result = _live(capsys, "send", revision, *options, *approval)
         assert result["outcome"] == "completed"
         assert result["final_work_mm"] == {"x": 0, "y": 0, "z": 10}
-        assert result["completed_lines"] == result["expected_lines"] == 14
-        expected = [
-            line.replace(" ", "")
-            for line in Path(compiled["programs"][0]).read_text(encoding="ascii").splitlines()
+        expected = _program_blocks(Path(compiled["programs"][0]).read_bytes())
+        assert result["completed_lines"] == result["expected_lines"] == len(expected)
+        assert expected[-3:] == ["G0Z10.000", "M5", "M2"]
+        assert [position for _, position in grbl.program_motion[:4]] == [
+            (14, 9, 0),
+            (14, 13, 0),
+            (8, 13, 0),
+            (8, 9, 0),
         ]
         assert grbl.managed_trace == [
             "$J=G21G90G53Z-5.000000F300.000000",
@@ -356,7 +368,6 @@ def test_managed_marker_approval_and_raised_return(
             "$J=G21G90G53Z-15.000000F60.000000",
             *expected,
             "M5",
-            "$J=G21G90G53Z-5.000000F300.000000",
             "$J=G21G90G53X10.000000Y12.000000F300.000000",
         ]
         assert not any(line.startswith(("M3", "M4")) for line in grbl.program)
@@ -365,6 +376,114 @@ def test_managed_marker_approval_and_raised_return(
         reconcile_options = [] if host is not None else ["--sender", str(endpoint.executable)]
         reconciled = _live(capsys, "reconcile", revision, *reconcile_options)
         assert reconciled == {**result, "step": "reconcile"}
+
+
+def test_cabinet_panel_pen_preview_and_disconnected_motion(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], siblings: tuple[Path, str, str]
+) -> None:
+    build, mill_ui, mill_python = siblings
+    (tmp_path / "art.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="80mm" '
+        'viewBox="0 0 100 80"><path d="M0 0 L20 10 L20 20 M30 0 L50 20"/></svg>'
+    )
+    source = tmp_path / "cabinet-panel.pml.yml"
+    source.write_text(
+        """
+Sheet: {width: 160mm, height: 140mm, thickness: 6mm, safe_z: 7mm}
+children:
+- Rect:
+    id: panel
+    at: {x: 80mm, y: 70mm, width: 100mm, height: 80mm}
+    children:
+    - Profile: {side: outside, depth: through}
+    - SvgStamp: {path: art.svg, feature: engrave, depth: 0.5mm, scale: fit}
+"""
+    )
+    profile = Path(mill_ui) / "machines/cnc/genmitsu_4040_pro.yml"
+    registry = tmp_path / "machines.toml"
+    registry.write_text(
+        f"schema_version = 1\n[models.genmitsu_4040_pro]\n"
+        f'profile_sha256 = "{sha256(profile.read_bytes()).hexdigest()}"\n'
+        f'[machines.{MACHINE_ID}]\nmodel = "genmitsu_4040_pro"\n'
+        f"[machines.{MACHINE_ID}.sender]\n"
+        "generated_motion_bounds_verified = true\n"
+        "generated_motion_bounds_mm = {x_min = 0, y_min = 0, x_max = 200, y_max = 200}\n"
+    )
+    with _simulation(build, SimSetup((0, 0), xy_max=200)) as (endpoint, grbl, _root):
+        target = _target_options(endpoint)
+        _live(capsys, "command", "home", *target)
+        for axis, distance in (("x", "10"), ("y", "12"), ("z", "-15")):
+            _live(capsys, "command", "jog", "--axis", axis, "--distance-mm", distance, *target)
+        _live(capsys, "command", "zero", "--axis", "all", *target)
+        _live(capsys, "command", "jog", "--axis", "z", "--distance-mm", "3", *target)
+        setup = ["--setups", str(tmp_path / "setups")]
+        _live(capsys, "setup", "save", "panel", *setup, "--bounds", "0", "0", "160", "140", *target)
+
+        compiled = _live(
+            capsys,
+            "compile",
+            str(source),
+            "--mill-ui",
+            mill_ui,
+            "--python",
+            mill_python,
+            "--jobs",
+            str(tmp_path / "jobs"),
+            "--plot",
+            "--pen",
+            "whiteboard-fine",
+            "--machine-registry",
+            str(registry),
+            "--machine-id",
+            MACHINE_ID,
+            "--work-setup",
+            "panel",
+            *setup,
+        )
+        revision = str(compiled["revision"])
+        review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
+        pen = review["pen_review"]
+        upstream_record = json.loads(Path(pen["path"]).read_text())
+        for key in ("tool_id", "tool_name", "mark_width_mm", "entry_xy_mm", "clearance_mm"):
+            assert pen[key] == upstream_record[key]
+        assert pen["tool_id"] == "whiteboard-fine" and pen["mark_width_mm"] == 0.5
+        assert compiled["preview"]["outcome"] == "ready"
+        with Image.open(compiled["preview"]["png"]) as image:
+            scale = 858 / 200
+
+            def is_marked(x: float, y: float) -> bool:
+                px = int(531 + (x + 10) * scale)
+                py = int(990 - (y + 12) * scale)
+                return any(
+                    image.getpixel((x, y)) == ImageColor.getrgb(_CONTOUR)
+                    for x in range(px - 1, px + 2)
+                    for y in range(py - 1, py + 2)
+                )
+
+            assert is_marked(50, 80) and is_marked(70, 60) and is_marked(110, 70)
+            assert not is_marked(50, 70)  # Closing the first path would mark here.
+            assert not is_marked(80, 70)  # Connecting the two strokes would mark here.
+
+        result = _live(capsys, "send", revision, *target, "--approve", review["approval_id"])
+        assert result["outcome"] == "completed"
+        assert result["final_work_mm"] == {"x": 0, "y": 0, "z": 7}
+        entry_x, entry_y = pen["entry_xy_mm"]
+        assert (entry_x, entry_y) != (0, 0)
+        assert grbl.managed_trace[:3] == [
+            "$J=G21G90G53Z-8.000000F300.000000",
+            f"$J=G21G90G53X{10 + entry_x:.6f}Y{12 + entry_y:.6f}F300.000000",
+            "$J=G21G90G53Z-15.000000F60.000000",
+        ]
+        assert grbl.managed_trace[-1] == "$J=G21G90G53X10.000000Y12.000000F300.000000"
+        assert not any(block.startswith(("M3", "M4")) for block in grbl.program)
+        transfer = grbl.program_motion.index(("G0X90.000Y90.000", (90, 90, 7)))
+        assert grbl.program_motion[transfer - 2 : transfer + 3] == [
+            ("G1X70.000Y50.000F300.0", (70, 50, 0)),
+            ("G0Z7.000", (70, 50, 7)),
+            ("G0X90.000Y90.000", (90, 90, 7)),
+            ("G1Z0.000F100.0", (90, 90, 0)),
+            ("G1X130.000Y50.000F300.0", (130, 50, 0)),
+        ]
 
 
 @pytest.mark.parametrize("transport", ["local", "ssh"])
@@ -559,8 +678,9 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
 ) -> None:
     build, mill_ui, mill_python = siblings
     sender = build / "cli/sentinel-sender"
-    source = tmp_path / "rectangle.pml.yml"
-    source.write_text(PML, encoding="utf-8")
+    source = (
+        Path(mill_ui) / "docs/recipes/assemblies/finger_jointed_box/output/finger_jointed_box.svg"
+    )
     compile_args = [
         "compile",
         str(source),
@@ -571,6 +691,12 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
         "--jobs",
         str(tmp_path / "jobs"),
         "--plot",
+        "--pen",
+        "whiteboard-medium",
+        "--plot-clearance",
+        "3",
+        "--plot-svg-stroke",
+        "generated_assembly_left_side_21_left_side_outer",
         "--machine",
         "genmitsu_4040_pro",
     ]
@@ -578,17 +704,44 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
     programs = first["programs"]
     assert isinstance(programs, list) and len(programs) == 1
     program = Path(programs[0]).read_bytes()
-    lines = program.decode("ascii").splitlines()
-    start = next(line for line in lines if line.startswith("G1 X"))
-    start_x, start_y = map(float, (word[1:] for word in start.split()[1:]))
-    expected = [line.replace(" ", "") for line in lines]
+    expected = _program_blocks(program)
+    assert first["pen_review"]["entry_xy_mm"] == [110, 10.03]
+    assert first["pen_review"]["mark_width_mm"] == 1
 
     ssh = loopback_ssh(tmp_path / "ssh", monkeypatch) if transport == "ssh" else nullcontext()
-    with ssh as host, _simulation(build, SimSetup((start_x, start_y))) as (endpoint, grbl, root):
+    with (
+        ssh as host,
+        _simulation(build, SimSetup((4, 5), xy_max=150)) as (endpoint, grbl, root),
+    ):
         settings = endpoint.call("settings")
         assert settings["outcome"] == "completed", settings
         assert settings["details"]["settings"]["130"] == "400.0"
         assert endpoint.call("home")["outcome"] == "completed"
+        _live(
+            capsys,
+            "command",
+            "jog",
+            "--axis",
+            "z",
+            "--distance-mm",
+            "-5",
+            *_target_options(endpoint),
+        )
+        _live(capsys, "command", "zero", "--axis", "all", *_target_options(endpoint))
+        setup = ["--setups", str(tmp_path / "setups")]
+        _live(
+            capsys,
+            "setup",
+            "save",
+            "board",
+            "--bounds",
+            "0",
+            "0",
+            "115",
+            "75",
+            *setup,
+            *_target_options(endpoint),
+        )
         assert not grbl.program
         send_options = _target_options(endpoint)
         reconcile_options = ["--sender", str(sender)]
@@ -611,7 +764,7 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
         )
         assert result["outcome"] == "completed"
         assert result["completed_lines"] == len(expected)
-        assert grbl.program == expected
+        assert grbl.program == [*expected, "M5"]
         assert (root / "runs" / str(result["run_id"]) / "program.nc").read_bytes() == program
         if host is not None:
             staged = remote_jobs / str(review["approval_id"])
@@ -622,6 +775,11 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
             assert staged.stat().st_mode & 0o777 == 0o700
             assert (staged / "program.nc").stat().st_mode & 0o777 == 0o400
 
+        # Sender retires its verified reference when the job completes.
+        local = _target_options(endpoint)
+        _live(capsys, "setup", "activate", "board", *setup, *local)
+        _live(capsys, "command", "jog", "--axis", "z", "--distance-mm", "-3", *local)
+        _live(capsys, "command", "zero", "--axis", "z", *local)
         second = _live(capsys, *compile_args)
         revision = str(second["revision"])
         review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
@@ -630,6 +788,7 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
         def lose_run_reply(self: SenderEndpoint, *arguments: str) -> dict[str, object]:
             answer = call(self, *arguments)
             if arguments[0] == "run":
+                assert answer["outcome"] == "accepted", answer
                 raise ValueError("Injected loss after real Sender acceptance")
             return answer
 
@@ -654,15 +813,15 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
             exit_code = main(["reconcile", revision, *reconcile_options])
             capture = capsys.readouterr()
             reconciled = json.loads(capture.out)
-            if exit_code != 4:
-                assert exit_code == 0, (capture.out, capture.err)
+            if exit_code == 0:
                 break
-            assert monotonic() < deadline
+            assert reconciled["outcome"] in ("pending", "uncertain"), (capture.out, capture.err)
+            assert monotonic() < deadline, (capture.out, capture.err)
             sleep(0.05)
         assert reconciled["outcome"] == "completed"
         assert reconciled["run_id"] != result["run_id"]
         assert reconciled["request_id"] == lost["request_id"]
-        assert grbl.program == expected * 2
+        assert grbl.program == [*expected, "M5"] * 2
         assert len(list((root / "runs").glob("*/program.nc"))) == 2
         if host is not None:
             third = _live(capsys, *compile_args)
@@ -684,7 +843,7 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
             )
             assert rejected["outcome"] == "rejected"
             assert not (Path(revision) / "submission").exists()
-            assert grbl.program == expected * 2
+            assert grbl.program == [*expected, "M5"] * 2
             assert len(list((root / "runs").glob("*/program.nc"))) == 2
 
 
@@ -733,12 +892,7 @@ def test_simulated_home_then_approved_compass_rose(
         programs = compiled["programs"]
         assert isinstance(programs, list) and len(programs) == 1
         program = Path(programs[0]).read_bytes()
-        # The real Sender strips comments and spaces before transmitting.
-        expected = [
-            re.sub(r"\s+", "", re.sub(r"\([^()]*\)|;.*", "", line))
-            for line in program.decode("ascii").splitlines()
-        ]
-        expected = [line for line in expected if line]
+        expected = _program_blocks(program)
         assert any(line.startswith("M3") for line in expected)
         revision = str(compiled["revision"])
         review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
