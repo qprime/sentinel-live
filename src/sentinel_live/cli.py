@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import sqlite3
 from dataclasses import asdict, replace
 from pathlib import Path, PurePosixPath
 
@@ -20,6 +21,7 @@ from sentinel_live.feasibility import FeasibilityOutcome, PartRequest, check_par
 from sentinel_live.machine_registry import MachineSelection, PlanningProfile, load_preview_travel
 from sentinel_live.modes import PartMode
 from sentinel_live.preview import PROFILE_TRAVEL_LABEL, TRAVEL_LABEL, PreviewSetup, render_preview
+from sentinel_live.preview_publication import PreviewStore, preview_server
 from sentinel_live.revision import load_compile, record_compile
 from sentinel_live.shop import Bounds, Machine, read_setup, write_setup
 from sentinel_live.ssh_sender import SshSender
@@ -48,6 +50,9 @@ def _compile(args: argparse.Namespace) -> int:
         raise ValueError("Select an installed pen with --pen ID")
     if (args.machine_registry is None) != (args.machine_id is None):
         raise ValueError("--machine-registry and --machine-id are required together")
+    preview_requested = args.shop_setup is not None or args.work_setup is not None
+    if args.publish_preview and (not preview_requested or args.machine_registry is None):
+        raise ValueError("--publish-preview requires a registered machine and a preview setup")
     plot = PlotOptions(args.pen, args.plot_clearance, args.plot_svg_stroke) if args.plot else None
     selection = (
         MachineSelection(args.machine_registry, args.machine_id)
@@ -55,6 +60,8 @@ def _compile(args: argparse.Namespace) -> int:
         else None
     )
     config = CompileConfig(args.mill_ui, args.python, args.jobs, args.machine, selection)
+    store = PreviewStore(args.preview_state) if args.publish_preview else None
+    generation = store.begin() if store is not None else None
     result = compile_pml(args.input, config, plot=plot)
     try:
         record_compile(result)
@@ -72,8 +79,13 @@ def _compile(args: argparse.Namespace) -> int:
     if result.diagnostic:
         logger.warning("%s", result.diagnostic)
     preview_fields = {}
-    if args.shop_setup is not None or args.work_setup is not None:
-        preview_fields["preview"] = _compile_preview(args, result, selection)
+    if preview_requested:
+        preview = _compile_preview(args, result, selection)
+        preview_fields["preview"] = preview
+        if store is not None and generation is not None:
+            preview_fields["publication"] = _publish_compile_preview(
+                store, generation, preview["png"]
+            )
     print(
         json.dumps(
             {
@@ -119,6 +131,48 @@ def _compile_preview(
         logger.warning("Preview unavailable: %s", diagnostic)
         return {"outcome": "unavailable", "png": None, "diagnostic": diagnostic}
     return {"outcome": "ready", "png": str(png), "diagnostic": None}
+
+
+def _publish_compile_preview(
+    store: PreviewStore, generation: int, png_path: str | None
+) -> dict[str, str | None]:
+    try:
+        png = Path(png_path).read_bytes() if png_path is not None else None
+        current = store.finish(generation, png)
+    except (OSError, sqlite3.Error) as error:
+        logger.warning("Could not update the active preview: %s", error)
+        return {"outcome": "error", "diagnostic": str(error)}
+    if not current:
+        return {"outcome": "superseded", "diagnostic": None}
+    return {"outcome": "published" if png is not None else "cleared", "diagnostic": None}
+
+
+def _serve_preview(args: argparse.Namespace) -> int:
+    store = PreviewStore(args.preview_state)
+    with preview_server((args.bind, args.port), store) as server:
+        print(
+            json.dumps(
+                {
+                    "step": "preview-serve",
+                    "outcome": "listening",
+                    "host": args.bind,
+                    "port": server.server_port,
+                },
+                separators=(",", ":"),
+            ),
+            flush=True,
+        )
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            return 0
+    return 0
+
+
+def _clear_preview(args: argparse.Namespace) -> int:
+    PreviewStore(args.preview_state).clear()
+    print(json.dumps({"step": "preview-clear", "outcome": "cleared"}, separators=(",", ":")))
+    return 0
 
 
 def _preview_setup(
@@ -429,6 +483,15 @@ def _marker_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--retract-z", type=float, help="Clearance at G54 work Z in mm")
 
 
+def _preview_state_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--preview-state",
+        type=Path,
+        default=work_setup_root().parent / "display" / "preview.sqlite3",
+        help="Path to the shared local preview state database",
+    )
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sentinel-live")
     commands = parser.add_subparsers(required=True)
@@ -453,7 +516,24 @@ def _parser() -> argparse.ArgumentParser:
     setup.add_argument("--shop-setup", type=Path, help="Render using this shop snapshot")
     setup.add_argument("--work-setup", help="Render using a named setup for the selected machine")
     compile_parser.add_argument("--setups", type=Path, default=work_setup_root())
+    compile_parser.add_argument(
+        "--publish-preview", action="store_true", help="Update the shop display after compile"
+    )
+    _preview_state_option(compile_parser)
     compile_parser.set_defaults(handler=_compile)
+
+    preview = commands.add_parser("preview", help="Serve or clear the active material preview")
+    preview_actions = preview.add_subparsers(required=True)
+    serve_preview = preview_actions.add_parser("serve", help="Serve the active preview over HTTP")
+    serve_preview.add_argument(
+        "--bind", default="127.0.0.1", help="Local IPv4 address to listen on"
+    )
+    serve_preview.add_argument("--port", type=int, default=8080)
+    _preview_state_option(serve_preview)
+    serve_preview.set_defaults(handler=_serve_preview)
+    clear_preview = preview_actions.add_parser("clear", help="Clear the shop display")
+    _preview_state_option(clear_preview)
+    clear_preview.set_defaults(handler=_clear_preview)
 
     review_parser = commands.add_parser(
         "review",
@@ -531,6 +611,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         result: int = args.handler(args)
-    except (ValueError, OSError, RecursionError) as error:
+    except (ValueError, OSError, RecursionError, sqlite3.Error) as error:
         parser.error(str(error))
     return result

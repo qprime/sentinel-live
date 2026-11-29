@@ -247,8 +247,26 @@ revision, together with the pen review record, for job approval and submission.
 
 The layout uses pen output. Top-down carve geometry can
 use the layout once mill_ui provides geometry in the work coordinate
-frame. The PNG and availability result form the handoff for publication.
-[Renderer issue](https://github.com/qprime/sentinel-live/issues/17) ·
+frame. [Renderer issue](https://github.com/qprime/sentinel-live/issues/17)
+
+### Preview publication
+
+On the Live workstation, `compile --publish-preview` shares the finished PNG
+with `preview serve` through a local SQLite database. The operator or agent
+enables publication for the compile intended for the shop display. Each
+publishing compile reserves its turn before invoking Mill UI. The previous
+frame is visible while the new compile runs. If the latest compile produces
+an unavailable preview, Live clears the active frame. `preview clear` clears
+it immediately and cancels any pending publication. An older compile that
+finishes late reports `publication.outcome` as `superseded`.
+
+Each update commits the whole frame and its content hash together. The
+read-only `GET /preview.png` route returns `200` with `Content-Type: image/png`
+and an `ETag`, `304` for a matching `If-None-Match`, or `204` if the display is
+empty even when the request includes the previous tag. All three responses
+include `Cache-Control: no-cache`. The viewer renders the returned image and
+shows black on `204`. The active frame is preserved across server restarts.
+[Viewer HTTP contract](https://github.com/qprime/sentinel-live-view/blob/main/docs/design.md#preview-http-contract) ·
 [Preview publication issue](https://github.com/qprime/sentinel-live/issues/18)
 
 ## The mill_ui compile contract

@@ -69,6 +69,30 @@ was requested. Each successful recompile draws the updated placement. If Live
 reports `preview.outcome` as `unavailable`, see `preview.diagnostic` for the
 missing input. [Preview contract](docs/design.md#material-layout-preview)
 
+### Show previews on the shop display
+
+On the Live workstation, start the preview server with the local IPv4 address
+of the shop network interface. The default is `127.0.0.1` for local testing.
+The port defaults to `8080`.
+
+```sh
+sentinel-live preview serve --bind "$SHOP_LAN_IP"
+```
+
+Start Sentinel Live View with `http://<live-workstation>:8080/preview.png`.
+Add `--publish-preview` to the compile command above to update the display
+with that revision. If a publishing compile cannot render a preview, the
+display goes black. Clear it explicitly with `sentinel-live preview clear`.
+The compile result reports `publication.outcome` separately from the local
+render and compile outcomes.
+
+Run serving, publishing, and clearing as the same user on the Live
+workstation. They share `$XDG_STATE_HOME/sentinel-live/display/preview.sqlite3`
+(`~/.local/state` if `XDG_STATE_HOME` is unset). Pass `--preview-state PATH`
+to all three commands to use a different local database. The HTTP route
+exposes the active PNG to clients that can reach the listening address.
+[Preview publication contract](docs/design.md#preview-publication)
+
 ## Direct machine commands
 
 For an explicit setup request against a local simulator, home the machine and

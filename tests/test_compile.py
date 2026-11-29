@@ -4,7 +4,9 @@ import json
 import sys
 from dataclasses import replace
 from hashlib import sha256
+from http.client import HTTPConnection
 from pathlib import Path
+from threading import Thread
 
 import pytest
 from PIL import Image, ImageColor
@@ -19,6 +21,7 @@ from sentinel_live.machine_registry import (
 )
 from sentinel_live.modes import PartMode
 from sentinel_live.preview import _CONTOUR, _GRID, _ORIGIN, _TRAVEL, _TRAVEL_EDGE
+from sentinel_live.preview_publication import PreviewStore, preview_server
 from sentinel_live.shop import (
     Bounds,
     Machine,
@@ -471,6 +474,78 @@ def test_compile_previews_the_named_setup_and_revised_plot(
     assert failed["preview"]["outcome"] == "unavailable"
     assert failed["preview"]["png"] is None
     assert not (Path(failed["revision"]) / "preview.png").exists()
+
+
+def test_live_view_reads_published_compiles_over_http(
+    preview_args: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = WorkSetupKey(tmp_path, _PREVIEW_MACHINE, "whiteboard")
+    key.save(WorkSetup(_PREVIEW_MACHINE, key.name, _PREVIEW_ORIGIN, _PREVIEW_STOCK))
+    state = tmp_path / "preview.sqlite3"
+    args = [*preview_args, "--work-setup", key.name, "--setups", str(tmp_path)]
+    publish_args = [*args, "--publish-preview", "--preview-state", str(state)]
+    source = Path(args[1])
+    with preview_server(("127.0.0.1", 0), PreviewStore(state)) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+
+        def get_preview(etag: str | None = None) -> tuple[int, dict[str, str], bytes]:
+            headers = {"Accept": "image/png", "Cache-Control": "no-cache"}
+            if etag is not None:
+                headers["If-None-Match"] = etag
+            connection.request("GET", "/preview.png", headers=headers)
+            with connection.getresponse() as response:
+                return response.status, dict(response.getheaders()), response.read()
+
+        try:
+            status, _, png = get_preview()
+            assert (status, png) == (204, b"")
+            source.write_text("layout:" + _plot_svg('<polyline points="30,40 50,40"/>'))
+            assert main(publish_args) == 0
+            first = json.loads(capsys.readouterr().out)
+            assert first["publication"] == {"outcome": "published", "diagnostic": None}
+            status, headers, png = get_preview()
+            assert status == 200
+            assert headers["Content-Type"] == "image/png"
+            assert headers["Cache-Control"] == "no-cache"
+            assert png == Path(first["preview"]["png"]).read_bytes()
+            etag = headers["ETag"]
+            status, headers, png = get_preview(etag)
+            assert (status, headers["ETag"], png) == (304, etag, b"")
+
+            source.write_text("layout:" + _plot_svg('<polyline points="70,80 90,80"/>'))
+            assert main(args) == 0
+            assert "publication" not in json.loads(capsys.readouterr().out)
+            assert get_preview(etag)[0] == 304
+            assert main(publish_args) == 0
+            revised = json.loads(capsys.readouterr().out)
+            status, headers, png = get_preview(etag)
+            assert status == 200
+            assert headers["ETag"] != etag
+            assert png == Path(revised["preview"]["png"]).read_bytes()
+
+            source.write_text("reject")
+            assert main(publish_args) == 3
+            assert json.loads(capsys.readouterr().out)["publication"]["outcome"] == "cleared"
+            status, _, png = get_preview(headers["ETag"])
+            assert (status, png) == (204, b"")
+
+            source.write_text("layout:" + _plot_svg('<polyline points="70,80 90,80"/>'))
+            assert main(publish_args) == 0
+            capsys.readouterr()
+            assert get_preview()[0] == 200
+            assert main(["preview", "clear", "--preview-state", str(state)]) == 0
+            assert json.loads(capsys.readouterr().out) == {
+                "step": "preview-clear",
+                "outcome": "cleared",
+            }
+            status, _, png = get_preview(headers["ETag"])
+            assert (status, png) == (204, b"")
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join()
 
 
 def test_compile_previews_open_and_disconnected_strokes_using_the_shop_snapshot(
