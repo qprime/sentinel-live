@@ -1,0 +1,19 @@
+Sheet:
+  width: 120mm
+  height: 90mm
+  thickness: 10mm
+  material: mdf
+children:
+- Rect:
+    id: panel
+    feature:
+      type: profile
+      depth: through
+      side: outside
+      tab_count: 4
+      tab_height: 2mm
+    at:
+      x: 55mm
+      y: 40mm
+      width: 60mm
+      height: 40mm

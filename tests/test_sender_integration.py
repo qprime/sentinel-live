@@ -218,6 +218,22 @@ def siblings(sender_build: Path) -> tuple[Path, str, str]:
     return sender_build, mill_ui, mill_python
 
 
+@pytest.fixture
+def pen_siblings(siblings: tuple[Path, str, str]) -> tuple[Path, str, str]:
+    _, mill_ui, mill_python = siblings
+    help_result = subprocess.run(
+        [mill_python, "-m", "cli.mill", "--help"],
+        cwd=mill_ui,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    if not re.search(r"(?m)^\s+--pen(?:\s|=|$)", help_result.stdout):
+        pytest.skip("The selected Mill UI checkout does not provide the --pen interface")
+    return siblings
+
+
 @contextmanager
 def _simulation(build: Path, setup: SimSetup) -> Iterator[tuple[SenderEndpoint, FakeGrbl, Path]]:
     service = build / "service/sentinel-service"
@@ -281,9 +297,9 @@ def test_managed_marker_approval_and_raised_return(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     transport: str,
-    siblings: tuple[Path, str, str],
+    pen_siblings: tuple[Path, str, str],
 ) -> None:
-    build, mill_ui, mill_python = siblings
+    build, mill_ui, mill_python = pen_siblings
     source = tmp_path / "rectangle.pml.yml"
     source.write_text(PML, encoding="utf-8")
     compile_args = [
@@ -386,9 +402,9 @@ def test_managed_marker_approval_and_raised_return(
 
 
 def test_managed_marker_reports_and_retains_rounded_return(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], siblings: tuple[Path, str, str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], pen_siblings: tuple[Path, str, str]
 ) -> None:
-    build, mill_ui, mill_python = siblings
+    build, mill_ui, mill_python = pen_siblings
     source = tmp_path / "rectangle.pml.yml"
     source.write_text(PML, encoding="utf-8")
     compiled = _live(
@@ -430,9 +446,9 @@ def test_managed_marker_reports_and_retains_rounded_return(
 
 
 def test_cabinet_panel_pen_preview_and_disconnected_motion(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], siblings: tuple[Path, str, str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], pen_siblings: tuple[Path, str, str]
 ) -> None:
-    build, mill_ui, mill_python = siblings
+    build, mill_ui, mill_python = pen_siblings
     (tmp_path / "art.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="80mm" '
         'viewBox="0 0 100 80"><path d="M0 0 L20 10 L20 20 M30 0 L50 20"/></svg>'
@@ -725,9 +741,9 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     transport: str,
-    siblings: tuple[Path, str, str],
+    pen_siblings: tuple[Path, str, str],
 ) -> None:
-    build, mill_ui, mill_python = siblings
+    build, mill_ui, mill_python = pen_siblings
     sender = build / "cli/sentinel-sender"
     source = (
         Path(mill_ui) / "docs/recipes/assemblies/finger_jointed_box/output/finger_jointed_box.svg"

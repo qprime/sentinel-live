@@ -35,11 +35,11 @@ PML and G-code are mill_ui's formats. Live passes the agent's PML to the compile
 
 Compilation is a subprocess over the CLI.
 
-Every system running live has mill_ui present and runnable.
+Compilation requires a local, runnable mill_ui checkout. The feasibility and saved-result checks operate on local files.
 
 ## How Live sits against SentinelSender
 
-SentinelSender owns streaming, hold and resume, checkpoint recovery, and controller state. Live runs on a Linux workstation and calls `sentinel-sender` over SSH for the Genmitsu. The Pi CLI talks to the Sender service through a private local socket. Live stages and verifies the approved program and blueprint on the Pi before dispatch. Simulation can use the same SSH boundary or a co-located Sender. See the [SentinelSender command contract](https://github.com/qprime/SentinelSender/blob/main/docs/contracts/commands.md).
+SentinelSender owns streaming, hold and resume, checkpoint recovery, and controller state. Live can call `sentinel-sender` over SSH or on the same host. The Sender CLI talks to its service through a private Unix socket. For SSH, Live stages and verifies the approved program and blueprint on the Sender host before dispatch. Simulation can use the same SSH boundary or a co-located Sender. See the [SentinelSender command contract](https://github.com/qprime/SentinelSender/blob/main/docs/contracts/commands.md).
 
 ## The pipeline, front to back
 
@@ -95,15 +95,15 @@ The operator explicitly approves the compiled blueprint before Live can submit i
 
 | # | Component | What it is | Status |
 | --- | --- | --- | --- |
-| — | Project skeleton | `pyproject.toml`, package layout, Ruff, strict mypy, pytest | [#5](https://github.com/qprime/sentinel-live/issues/5) |
+| — | Project skeleton | `pyproject.toml`, package layout, Ruff, strict mypy, pytest | Installable Python package and CI |
 | 1 | Interpret | The conversational agent supplies PML or selects a machine command | Provided by the agent host |
-| 2 | Feasibility check | Check requested XY bounds against a saved shop setup | [#11](https://github.com/qprime/sentinel-live/issues/11) |
-| 4 | Compile glue | Allocate a revision workspace, invoke mill_ui, and return its artifacts or diagnostics | [#2](https://github.com/qprime/sentinel-live/issues/2) |
-| — | Material layout preview | Render the compiled plot over the configured travel and usable material bounds | [#17](https://github.com/qprime/sentinel-live/issues/17) |
-| — | Approve | Record approval of the exact reviewed artifacts, output mode, and target machine | Enforced at part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). |
+| 2 | Feasibility check | Check requested XY bounds against a saved shop setup | Offline CLI and fixture coverage |
+| 4 | Compile glue | Allocate a revision workspace, invoke mill_ui, and return its artifacts or diagnostics | Compiler subprocess and artifact checks |
+| — | Material layout preview | Render the compiled plot over the configured travel and usable material bounds | PNG for compatible pen output |
+| — | Approve | Record approval of the exact reviewed artifacts, output mode, and target machine | Enforced at part submission |
 | — | Command list | Shared validation for direct machine commands | Packaged command names, arguments, allowed states, and completion evidence. |
-| 6 | Send glue | Enforce part approval and command state requirements, then invoke SentinelSender | Part submission in [#7](https://github.com/qprime/sentinel-live/issues/7). [Homing](https://github.com/qprime/sentinel-live/issues/9), [jog and work zero](https://github.com/qprime/sentinel-live/issues/15). |
-| 7 | Verify | Compare saved results against operation identity and terminal evidence | [#6](https://github.com/qprime/sentinel-live/issues/6) |
+| 6 | Send glue | Enforce part approval and command state requirements, then invoke SentinelSender | Part submission, homing, jogging, and work zero |
+| 7 | Verify | Compare saved results against operation identity and terminal evidence | JSON result checks and fixtures |
 
 ## What [7] compares
 
@@ -158,7 +158,7 @@ explicit operator instruction.
 
 The [Sender integration tests](../tests/test_sender_integration.py) exercise
 marker touch-off and lift and the home-and-engraving sequence over a
-pseudo-terminal. The [manual marker setup](../README.md#direct-machine-commands)
+pseudo-terminal. The [manual marker setup](operator-setup.md#direct-machine-commands)
 uses the same Live entry point.
 
 ## Shop setup and early feasibility
@@ -248,8 +248,7 @@ revision, together with the pen review record, for job approval and submission.
 The layout uses pen output. Top-down carve geometry can
 use the layout once mill_ui provides geometry in the work coordinate
 frame. The PNG and availability result form the handoff for publication.
-[Renderer issue](https://github.com/qprime/sentinel-live/issues/17) ·
-[Preview publication issue](https://github.com/qprime/sentinel-live/issues/18)
+The read-only HTTP publisher for Sentinel Live View is planned.
 
 ## The mill_ui compile contract
 
@@ -299,11 +298,9 @@ registry resolves a physical machine ID into a pinned mill_ui profile.
 Compile and approve legacy fixed-height plots again before submitting them.
 [Machine selection contract](contracts/first-plot.md#machine-selection)
 
-[Live pen integration](https://github.com/qprime/sentinel-live/issues/19)
-
 ## Open decisions
 
-The [first plot integration contract](contracts/first-plot.md) proposes explicit compiler and workspace configuration, per-compile output, and a Pi-side Sender handoff. Issue [#4](https://github.com/qprime/sentinel-live/issues/4) tracks review of those choices.
+The [first plot integration contract](contracts/first-plot.md) proposes explicit compiler and workspace configuration, per-compile output, and a Pi-side Sender handoff.
 
 **Multi-`.nc`-per-part → how a job reaches the sender.** mill_ui emits `.nc` files per milling pass and `sentinel-sender run` takes one file. Options include combining passes into one stream or submitting them in sequence with tool changes. Pen plots use one program per job.
 
@@ -312,14 +309,3 @@ The [first plot integration contract](contracts/first-plot.md) proposes explicit
 - **[6] Send glue** uses SentinelSender's machine commands and controller status. Job submission uses `sentinel-sender run FILE --json`. Confirm the installed CLI and service before integration.
 - **[7] Verify** consumes SentinelSender's structured results. Confirm the fields for sent lines, final state, and alarms against the current contract when specifying verification.
 - **Simulation** exercises managed pen submission and direct commands through Sender on an isolated GRBL pseudo-terminal.
-
-## Build order
-
-The [parent issue](https://github.com/qprime/sentinel-live/issues/1) tracks dependencies and verification evidence. Start the Python scaffold and integration contracts in parallel. The first milestone needs compile, approval, part submission, and result verification. The direct-command list and simulated homing scenario follow that first part path.
-
-The feasibility check follows once shop state exists. Motion-trace comparison follows once the simulator can export a trace.
-
-## Design references
-
-- [Conversation extract on Sentinel and mill_ui Live](https://github.com/qprime/TenneCNC_LLC/blob/main/notes/conversation_extract_sentinal_and_millui_live.md)
-- [Original SentinelSender specification](https://github.com/qprime/TenneCNC_LLC/blob/main/Domains/Manufacturing/Designs/sentinel_sender_v0_spec.md)

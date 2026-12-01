@@ -1,6 +1,6 @@
 # First plot integration contract
 
-This contract describes the first-delivery interfaces for [issue #4](https://github.com/qprime/sentinel-live/issues/4). Live runs on Skytech or another Linux workstation. The Genmitsu's Sender CLI and service stay on `cncpi`. [Issue #7](https://github.com/qprime/sentinel-live/issues/7) provides the same-host submission path used by simulation.
+Live runs on a workstation. The Sender CLI and service can run on a separate machine host over SSH or on the same host for simulation. See the [operator setup guide](../operator-setup.md) for deployment inputs.
 
 ## Compile and artifact handoff
 
@@ -50,9 +50,9 @@ work Z again by touching off before the next managed run.
 
 1. `compile` records the output in its private revision directory and returns the revision path. `review REVISION --machine-id ID` returns the SVG, program, mode, target, and approval ID. For a pen plot it includes `pen_review` with the pen ID and name, width, G54 entry, and clearance. Show the operator this information alongside the material preview and confirm the setup. The approval ID binds the revision, target, program and SVG digests, and for plots the exact JSON record digest and derived managed entry and retract.
 2. On an affirmative operator decision, pass that ID to `send REVISION --machine-id ID --approve APPROVAL_ID --socket PATH`. Send rechecks the compile record and artifacts. Changed artifacts, a different target or revision, absent approval, a failed compile, or multiple programs prevent submission. A registry compile binds the physical machine ID and the planning profile digest.
-3. For the Genmitsu, Live reaches the Pi through `--ssh-host cncpi` and uses
-   the service account `squinlan` with `/run/sentinel-sender/control.sock`.
-   Configure noninteractive OpenSSH and trust the Pi's host key before use.
+3. For a remote Sender, pass `--ssh-host HOST` and `--socket PATH`. Configure
+   noninteractive OpenSSH for a login with access to that socket and trust
+   the machine host's key before use.
    Live requires strict host key checking. It calls the installed binary
    at `/opt/sentinel-sender/current/bin/sentinel-sender` with the explicit
    socket. Use co-located Sender for local simulation by omitting the SSH
@@ -66,7 +66,7 @@ work Z again by touching off before the next managed run.
    needs Python 3.11 or later for staging and its existing Sender installation.
 5. Live checks readiness and service identity again after transfer. It saves
    the request ID, program digest, host, socket, staged path, service ID,
-   and event cursor on Skytech before invoking
+   and event cursor in the local revision before invoking
    `sentinel-sender run FILE --submit --json` on the Pi. Sender checks
    its own admission, coordinates, and bounds. It journals the staged file
    it uses. A pen submission records the approved plan and adds
@@ -130,28 +130,29 @@ transports. An offset cabinet panel checks the scaled open and disconnected
 marks in the material PNG and the height of the corresponding simulated
 marking and transfer moves.
 Use locally built Sender binaries and an installed mill_ui checkout. The
-engraving case uses mill_ui's native CAM build.
+engraving case uses mill_ui's native CAM build. The managed marker cases
+require the [newer Mill UI pen-tool interface](https://github.com/qprime/mill_ui/issues/258).
+The suite skips those cases when the selected compiler lacks `--pen` and
+still runs the applicable tests for a public mill_ui checkout.
 
 ```sh
-export SENTINEL_SENDER_BUILD="$HOME/Code/SentinelSender/build/dev"
-export SENTINEL_MILL_UI="$HOME/Code/mill_ui"
+export SENTINEL_SENDER_BUILD=/path/to/SentinelSender/build/dev
+export SENTINEL_MILL_UI=/path/to/mill_ui
 export SENTINEL_MILL_UI_PYTHON="$SENTINEL_MILL_UI/.venv/bin/python"
 export SENTINEL_TEST_SSHD=/usr/sbin/sshd
 python -m pytest -rP tests/test_sender_integration.py
 ```
 
-| Ticket | First checks |
+| Area | First checks |
 | --- | --- |
-| [#2 Compile](https://github.com/qprime/sentinel-live/issues/2) | Successful compile returns the artifacts from that invocation. Exit `3` with a diagnostic SVG stays rejected. An invocation failure or exit `0` with missing artifacts cannot become ready. A subsequent compile cannot reuse files from a previous revision. |
-| [#6 Verify](https://github.com/qprime/sentinel-live/issues/6) | A comment plus one sendable command expects one line. Accepted, delayed `Idle`, mismatched count, stale state, alarms, and malformed or interrupted replies never become verified completions. A rejected command remains rejected. |
-| [#7 Approve and send](https://github.com/qprime/sentinel-live/issues/7) | Decline, stale approval, changed bytes, wrong target, or an unsafe preflight produces zero `run` calls. One valid approval produces one call. A lost reply preserves uncertainty and generates zero automatic resubmissions. |
-| [#8 First plot](https://github.com/qprime/sentinel-live/issues/8) | Simulate the approved rectangle at design scale, with raised travel to the contour, drawing at work Z zero, and raised return to work XY zero. Before the supervised Genmitsu run, record the installed revisions, work zero, verified bounds, and clearance for both traverses. With explicit operator authorization, verify the visible rectangle and record Sender's terminal result. |
-| [#9 Direct command and part](https://github.com/qprime/sentinel-live/issues/9) | Reject unknown commands and missing, stale, or disallowed state before dispatch. Verify simulated homing, then a reviewed and approved compass rose, with Sender's terminal evidence for both. |
-| [#19 Pen-tool jobs](https://github.com/qprime/sentinel-live/issues/19) | Verify the reviewed pen and open strokes at scale on offset material. Verify managed approach, marking, raised transfer, spindle off, and raised return in simulation. Reject legacy or invalid records and altered approvals before any Sender run. |
+| Compile | Successful compile returns the artifacts from that invocation. Exit `3` with a diagnostic SVG stays rejected. An invocation failure or exit `0` with missing artifacts cannot become ready. A subsequent compile cannot reuse files from a previous revision. |
+| Verify | A comment plus one sendable command expects one line. Accepted, delayed `Idle`, mismatched count, stale state, alarms, and malformed or interrupted replies never become verified completions. A rejected command remains rejected. |
+| Approve and send | Decline, stale approval, changed bytes, wrong target, or an unsafe preflight produces zero `run` calls. One valid approval produces one call. A lost reply preserves uncertainty and generates zero automatic resubmissions. |
+| First plot | Simulate the approved rectangle at design scale, with raised travel to the contour, drawing at work Z zero, and raised return to work XY zero. Before supervised hardware testing, record the installed revisions, work zero, verified bounds, and clearance for both traverses. With explicit operator authorization, verify the visible rectangle and record Sender's terminal result. |
+| Direct command and part | Reject unknown commands and missing, stale, or disallowed state before dispatch. Verify simulated homing, then a reviewed and approved compass rose, with Sender's terminal evidence for both. |
+| Pen-tool jobs | Verify the reviewed pen and open strokes at scale on offset material. Verify managed approach, marking, raised transfer, spindle off, and raised return in simulation. Reject legacy or invalid records and altered approvals before any Sender run. |
 
 ## Evidence and review
 
 - Sender `d0e837c`. Eight existing focused tests passed on macOS using the simulated controller. They cover fresh Idle after the final acknowledgement, durable completion, controller errors, CLI output, restart and deduplication, and a bounded jog. The process cases need permission to bind a local Unix socket. See the [process tests](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/tests/service_process_test.cpp) and [job integration tests](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/tests/job_controller_test.cpp).
 - mill_ui `979a76f`. Five focused CLI tests passed through the repository test wrapper. Also ran the real CLI with the shipped machine configuration and PML inputs from the [CLI tests](https://github.com/qprime/mill_ui/blob/979a76f4f1cb341253ae5791076d0e036e53f209/tests/test_cli_integration.py). The valid profile exited `0` and wrote `profile-9.53mm.nc` and `part.pml.svg`. An out-of-bounds profile and a missing roundover tool each exited `3` and wrote the SVG, metrics, and machining summary with zero `.nc` outputs. All three runs had empty stdout. These captures establish the existing compile boundary. The fixed-Z compile is tracked in mill_ui #254.
-
-The supervised Genmitsu plot and its controller setup evidence are tracked in [#8](https://github.com/qprime/sentinel-live/issues/8).

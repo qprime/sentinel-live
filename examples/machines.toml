@@ -1,0 +1,15 @@
+# Fictional machine ID and layout for offline review.
+# The profile digest identifies the public Mill UI revision in the README.
+schema_version = 1
+
+[machines.demo-router]
+model = "altmill_4x4"
+
+[models.altmill_4x4]
+profile_sha256 = "52b5082d0785a2e775663decb6428ad57234e255b687b9a20f1bd8f521d18586"
+
+[models.altmill_4x4.mill_ui.envelope]
+x_min = 0
+y_min = 0
+x_max = 1265
+y_max = 1251
