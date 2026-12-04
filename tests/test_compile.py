@@ -100,6 +100,7 @@ if case != "no-svg":
 def workspace(tmp_path: Path) -> tuple[Path, CompileConfig]:
     compiler = tmp_path / "compiler checkout"
     (compiler / "cli").mkdir(parents=True)
+    (compiler / "cli" / "__init__.py").touch()
     (compiler / "cli" / "mill.py").write_text(COMPILER, encoding="utf-8")
     return tmp_path / "example part.pml.yml", CompileConfig(
         compiler, Path(sys.executable), tmp_path / "jobs"

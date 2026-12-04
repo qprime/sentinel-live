@@ -271,7 +271,7 @@ shows black on `204`. The active frame is preserved across server restarts.
 
 ## The mill_ui compile contract
 
-The initial contract was checked against the compass rose recipe on August 11, 2026. The wrapper follows the current [mill_ui CLI and exit codes](https://github.com/qprime/mill_ui/blob/main/cli/mill.py#L487-L505).
+The initial contract was checked against the compass rose recipe on August 11, 2026. The wrapper follows the [mill_ui CLI and exit codes](https://github.com/qprime/mill_ui/blob/dca691406e1c212331c1bc116a4c215dea5082b1/src/python/cli/mill.py#L638-L645).
 
 **Invocation** (subprocess over the CLI):
 
@@ -279,9 +279,9 @@ The initial contract was checked against the compass rose recipe on August 11, 2
 python -m cli.mill --input <part>.pml.yml --out <dir>
 ```
 
-Run with cwd at the mill_ui repo root — it is `python -m`, so the package must be importable — and with an interpreter that has mill_ui's dependencies.
+Run from the mill_ui repository root with the interpreter that has Mill UI installed in editable mode and the native extension built. Follow the [Mill UI Quick Start](https://github.com/qprime/mill_ui/blob/main/README.md#quick-start) when setting up or updating the compiler environment.
 
-**`--input` and `--out` are always explicit.** live passes both, pointing at its own jobs workspace. `--project` and `--recipe` resolve against directories inside the mill_ui repo.
+Live passes the authored source with `--input` and a fresh directory in its jobs workspace with `--out`.
 
 **Outputs, written as files into `<dir>`:**
 
