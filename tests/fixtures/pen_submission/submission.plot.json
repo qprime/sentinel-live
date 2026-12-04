@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "machine_profile": "genmitsu_4040_pro",
+  "program": "submission.plot.nc",
+  "preview": "submission.plot.svg",
+  "tool_id": "whiteboard-medium",
+  "tool_name": "Medium whiteboard marker",
+  "mark_width_mm": 1.0,
+  "entry_xy_mm": [
+    6.0,
+    7.0
+  ],
+  "start_z_mm": 0.0,
+  "clearance_mm": 3.0,
+  "work_coordinate_system": "G54",
+  "spindle": "off"
+}

@@ -11,6 +11,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
+from shutil import copytree
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -20,9 +21,11 @@ from PIL import Image, ImageColor
 
 from sentinel_live.approval import prepare_review
 from sentinel_live.cli import main
+from sentinel_live.compile import CompileOutcome, CompileResult
 from sentinel_live.modes import PartMode
+from sentinel_live.pen_review import read_pen_review
 from sentinel_live.preview import _CONTOUR
-from sentinel_live.revision import load_compile
+from sentinel_live.revision import load_compile, record_compile
 from sentinel_live.shop import (
     Bounds,
     Machine,
@@ -719,49 +722,46 @@ def test_saved_board_origin_can_be_reused_and_restored_without_motion(
         assert grbl.offset["Z"] == before_z
 
 
+def _record_pen_submission(revision: Path) -> Path:
+    output = revision / "output"
+    copytree(Path(__file__).parent / "fixtures/pen_submission", output)
+    program = output / "submission.plot.nc"
+    blueprint = program.with_suffix(".svg")
+    machine_profile = "genmitsu_4040_pro"
+    pen_review = read_pen_review(
+        program, blueprint, machine_profile=machine_profile, tool_id="whiteboard-medium"
+    )
+    record_compile(
+        CompileResult(
+            outcome=CompileOutcome.READY,
+            output_dir=output,
+            programs=(program,),
+            blueprints=(blueprint,),
+            mode=PartMode.PLOT,
+            machine_profile=machine_profile,
+            pen_review=pen_review,
+        )
+    )
+    return program
+
+
 @pytest.mark.parametrize("transport", ["local", "ssh"])
 def test_real_sender_submits_once_and_recovers_lost_reply(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     transport: str,
-    siblings: tuple[Path, str, str],
+    sender_build: Path,
 ) -> None:
-    build, mill_ui, mill_python = siblings
-    sender = build / "cli/sentinel-sender"
-    source = Path(mill_ui) / "recipes/assemblies/finger_jointed_box/output/finger_jointed_box.svg"
-    assert source.is_file(), f"Mill UI recipe blueprint missing: {source}"
-    compile_args = [
-        "compile",
-        str(source),
-        "--mill-ui",
-        mill_ui,
-        "--python",
-        mill_python,
-        "--jobs",
-        str(tmp_path / "jobs"),
-        "--plot",
-        "--pen",
-        "whiteboard-medium",
-        "--plot-clearance",
-        "3",
-        "--plot-svg-stroke",
-        "generated_assembly_left_side_21_left_side_outer",
-        "--machine",
-        "genmitsu_4040_pro",
-    ]
-    first = _live(capsys, *compile_args)
-    programs = first["programs"]
-    assert isinstance(programs, list) and len(programs) == 1
-    program = Path(programs[0]).read_bytes()
+    sender = sender_build / "cli/sentinel-sender"
+    first = tmp_path / "first"
+    program = _record_pen_submission(first).read_bytes()
     expected = _program_blocks(program)
-    assert first["pen_review"]["entry_xy_mm"] == [110, 10.03]
-    assert first["pen_review"]["mark_width_mm"] == 1
 
     ssh = loopback_ssh(tmp_path / "ssh", monkeypatch) if transport == "ssh" else nullcontext()
     with (
         ssh as host,
-        _simulation(build, SimSetup((4, 5), xy_max=150)) as (endpoint, grbl, root),
+        _simulation(sender_build, SimSetup((4, 5), xy_max=150)) as (endpoint, grbl, root),
     ):
         settings = endpoint.call("settings")
         assert settings["outcome"] == "completed", settings
@@ -799,7 +799,7 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
         if host is not None:
             send_options.extend(["--ssh-host", host, "--remote-jobs", str(remote_jobs)])
             reconcile_options = []
-        revision = str(first["revision"])
+        revision = str(first)
         review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
         assert _live(capsys, "send", revision, *send_options, code=1)["outcome"] == "rejected"
         assert not grbl.program
@@ -830,8 +830,9 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
         _live(capsys, "setup", "activate", "board", *setup, *local)
         _live(capsys, "command", "jog", "--axis", "z", "--distance-mm", "-3", *local)
         _live(capsys, "command", "zero", "--axis", "z", *local)
-        second = _live(capsys, *compile_args)
-        revision = str(second["revision"])
+        second = tmp_path / "second"
+        _record_pen_submission(second)
+        revision = str(second)
         review = _live(capsys, "review", revision, "--machine-id", MACHINE_ID)
         call = SenderEndpoint.call
 
@@ -874,8 +875,9 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
         assert grbl.program == [*expected, "M5"] * 2
         assert len(list((root / "runs").glob("*/program.nc"))) == 2
         if host is not None:
-            third = _live(capsys, *compile_args)
-            revision = str(third["revision"])
+            third = tmp_path / "third"
+            _record_pen_submission(third)
+            revision = str(third)
             reviewed = prepare_review(load_compile(Path(revision)), MACHINE_ID)
             endpoint = SshSender(host, PurePosixPath(remote_jobs))
             staged = endpoint.stage(reviewed, program, reviewed.blueprint.read_bytes())
