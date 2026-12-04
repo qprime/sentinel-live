@@ -729,11 +729,8 @@ def test_real_sender_submits_once_and_recovers_lost_reply(
 ) -> None:
     build, mill_ui, mill_python = siblings
     sender = build / "cli/sentinel-sender"
-    recipe_blueprint = Path("recipes/assemblies/finger_jointed_box/output/finger_jointed_box.svg")
-    source = Path(mill_ui) / recipe_blueprint
-    if not source.is_file():
-        source = Path(mill_ui) / "docs" / recipe_blueprint
-    assert source.is_file(), f"Mill UI recipe blueprint missing: {recipe_blueprint}"
+    source = Path(mill_ui) / "recipes/assemblies/finger_jointed_box/output/finger_jointed_box.svg"
+    assert source.is_file(), f"Mill UI recipe blueprint missing: {source}"
     compile_args = [
         "compile",
         str(source),
