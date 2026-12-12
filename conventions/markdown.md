@@ -97,7 +97,7 @@ When referencing a file in the same repo, link it relative to the current file. 
 See [the command list](../commands/commands.yaml) and [the checking module](../check/).
 
 # Wrong
-See https://github.com/qprime/sentinel-live/blob/main/commands/table.yaml
+See https://github.com/example/example-project/blob/main/commands/table.yaml
 ```
 
 **Failure mode:** absolute URLs rot when the repo moves, the branch renames, or the file moves; relative paths follow the file.

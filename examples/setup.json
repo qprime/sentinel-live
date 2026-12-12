@@ -1,0 +1,25 @@
+{
+  "machine": {
+    "value": {
+      "machine_id": "demo-router",
+      "bounds": {"x_min_mm": 0, "y_min_mm": 0, "x_max_mm": 190, "y_max_mm": 140}
+    },
+    "source": "configuration"
+  },
+  "stock": {
+    "value": {"x_min_mm": 0, "y_min_mm": 0, "x_max_mm": 120, "y_max_mm": 90},
+    "source": "configuration"
+  },
+  "tool": {
+    "value": {"tool_id": "demo-endmill", "mode": "mill"},
+    "source": "configuration"
+  },
+  "work_zero": {
+    "value": {"x_mm": 30, "y_mm": 20},
+    "source": "configuration"
+  },
+  "fixtures": {
+    "value": [{"x_min_mm": 105, "y_min_mm": 0, "x_max_mm": 120, "y_max_mm": 15}],
+    "source": "configuration"
+  }
+}

@@ -2,7 +2,7 @@
 
 ## First milestone · pen-drawn rectangle
 
-Compile a PML rectangle with Mill UI's pen output. Approve the SVG, G54 entry, and clearance, then run the outline in Sender's managed marker mode. Verify the raised approach, drawing at work Z zero, and raised return to work XY zero in simulation and on the supervised Genmitsu. [Pen plotting](design.md#pen-plotting) · [Issue #8](https://github.com/qprime/sentinel-live/issues/8)
+Compile a PML rectangle with Mill UI's pen output. Approve the SVG, G54 entry, and clearance, then run the outline in Sender's managed marker mode. Verify the raised approach, drawing at work Z zero, and raised return to work XY zero in simulation before any supervised hardware test. [Pen plotting](design.md#pen-plotting)
 
 ## Follow-on · homing and compass rose
 
@@ -10,12 +10,11 @@ Compile a PML rectangle with Mill UI's pen output. Approve the SVG, G54 entry, a
 
 The agent selects `home` from the command list and Live verifies the result
 through Sender. The 250 mm compass rose compiles through mill_ui and runs
-after the operator approves its blueprint. [Issue #9](https://github.com/qprime/sentinel-live/issues/9)
+after the operator approves its blueprint.
 
 The process test compiles the original MDF engraving recipe using mill_ui's
 `altmill_4x4` planning profile and submits one program to a simulated GRBL
 controller. The program uses Z motion and spindle commands in simulation.
-The supervised pen demonstration is the rectangle in #8.
 [Original compass rose recipe](https://github.com/qprime/mill_ui/blob/5689616557e2798b3b284be5660297face962d0c/docs/recipes/79_radial_compass_rose/example.pml.yml) · [Simulation test](contracts/first-plot.md#simulation-and-acceptance)
 
 The home and send steps each emit a Live JSON result. The combined test

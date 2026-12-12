@@ -1,6 +1,6 @@
 # sentinel-live Python Convention
 
-sentinel-live follows the QPrime Python convention below in full. This preface names the few places its job — a conversational front-end that calls external tools — bends the defaults. Read the preface, then the baseline; where they appear to conflict, the preface wins for live's code.
+sentinel-live follows the Python convention below. This preface names the few places its job — a conversational front-end that calls external tools — bends the defaults. Read the preface, then the baseline; where they appear to conflict, the preface wins for live's code.
 
 ## sentinel-live deltas
 
@@ -16,9 +16,9 @@ sentinel-live follows the QPrime Python convention below in full. This preface n
 
 ---
 
-# QPrime Python Coding Convention
+# Python Coding Convention
 
-**Status:** Standard | **Version:** 2.0 | **Scope:** all Python in QPrime / TenneCNC projects.
+**Status:** Standard | **Version:** 2.0 | **Scope:** Python in Sentinel Live.
 
 This document exists so an agent generating Python writes code that type-checks, passes review, and survives the FFI on the first try. Read the Quick Lookup table first; load the rest by reference when a trigger sends you there. Loaded terms (*wrapper type*, *result type*, *trap*, *registry dispatch*) are deliberate — grep for them.
 
