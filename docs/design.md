@@ -39,7 +39,7 @@ Compilation requires a local, runnable mill_ui checkout. The feasibility and sav
 
 ## How Live sits against SentinelSender
 
-SentinelSender owns streaming, hold and resume, checkpoint recovery, and controller state. Live can call `sentinel-sender` over SSH or on the same host. The Sender CLI talks to its service through a private Unix socket. For SSH, Live stages and verifies the approved program and blueprint on the Sender host before dispatch. Simulation can use the same SSH boundary or a co-located Sender. See the [SentinelSender command contract](https://github.com/qprime/SentinelSender/blob/main/docs/contracts/commands.md).
+SentinelSender owns streaming, hold and resume, checkpoint recovery, and controller state. Live can call `sentinel-sender` over SSH or on the same host. The Sender CLI talks to its service through a private Unix socket. For SSH, Live stages and verifies the approved program and blueprint on the Sender host before dispatch. Simulation can use the same SSH boundary or a co-located Sender. See the [SentinelSender command contract](https://github.com/qprime/sentinel-sender/blob/main/docs/contracts/commands.md).
 
 ## The pipeline, front to back
 

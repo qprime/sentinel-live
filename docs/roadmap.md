@@ -25,7 +25,7 @@ line counts, and the final controller state and alarm.
 
 Hardware validation starts with the supervised rectangle. Both
 target machines are already described on both sides of the boundary: mill_ui
-carries `altmill_4x4.yml` and `genmitsu_4040_pro.yml`, and SentinelSender lists the AltMill on grblHAL and the Genmitsu 4040-Pro on GRBL 1.1. The [Sender support status](https://github.com/qprime/SentinelSender/blob/main/README.md#controllers-and-machines) describes the current hardware coverage.
+carries `altmill_4x4.yml` and `genmitsu_4040_pro.yml`, and SentinelSender lists the AltMill on grblHAL and the Genmitsu 4040-Pro on GRBL 1.1. The [Sender support status](https://github.com/qprime/sentinel-sender/blob/main/README.md#controllers-and-machines) describes the current hardware coverage.
 
 ## Capability tiers
 

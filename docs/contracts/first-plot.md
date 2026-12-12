@@ -82,7 +82,7 @@ work Z again by touching off before the next managed run.
    restart or event expiry, use the saved request and Sender journal to
    investigate. Reconciliation issues only read operations.
 
-The [Sender command contract](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/docs/contracts/commands.md) documents the Pi path, service identity, and waiting CLI behavior. The [journal contract](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/docs/contracts/journal.md) documents the staged program hash and counts.
+The [Sender command contract](https://github.com/qprime/sentinel-sender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/docs/contracts/commands.md) documents the Pi path, service identity, and waiting CLI behavior. The [journal contract](https://github.com/qprime/sentinel-sender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/docs/contracts/journal.md) documents the staged program hash and counts.
 
 ## Result verification
 
@@ -105,7 +105,7 @@ For an explicit machine command, use the command list's expected state and the c
 
 Live emits one machine-readable JSON line with `step` and `outcome`. Submission and reconciliation also identify the revision and carry the available service, request, operation and run IDs, expected and completed counts, controller state, and alarm. Write process diagnostics to stderr. Sender's `physical_motion` field remains `unverified`. The supervised test supplies the physical plot evidence.
 
-The [Sender snapshot](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/service/machine_service.cpp#L400-L455), [progress fields](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/service/command_protocol.cpp#L154-L159), and [program parser](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/core/program.cpp#L227-L253) are the sources for these fields.
+The [Sender snapshot](https://github.com/qprime/sentinel-sender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/service/machine_service.cpp#L400-L455), [progress fields](https://github.com/qprime/sentinel-sender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/service/command_protocol.cpp#L154-L159), and [program parser](https://github.com/qprime/sentinel-sender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/core/program.cpp#L227-L253) are the sources for these fields.
 
 Example Live verification lines for a one-block simulated program, derived from those fields. An interrupted wait can leave counts or controller evidence unknown.
 
@@ -136,7 +136,7 @@ The suite skips those cases when the selected compiler lacks `--pen` and
 still runs the applicable tests for a public mill_ui checkout.
 
 ```sh
-export SENTINEL_SENDER_BUILD=/path/to/SentinelSender/build/dev
+export SENTINEL_SENDER_BUILD=/path/to/sentinel-sender/build/dev
 export SENTINEL_MILL_UI=/path/to/mill_ui
 export SENTINEL_MILL_UI_PYTHON="$SENTINEL_MILL_UI/.venv/bin/python"
 export SENTINEL_TEST_SSHD=/usr/sbin/sshd
@@ -154,5 +154,5 @@ python -m pytest -rP tests/test_sender_integration.py
 
 ## Evidence and review
 
-- Sender `d0e837c`. Eight existing focused tests passed on macOS using the simulated controller. They cover fresh Idle after the final acknowledgement, durable completion, controller errors, CLI output, restart and deduplication, and a bounded jog. The process cases need permission to bind a local Unix socket. See the [process tests](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/tests/service_process_test.cpp) and [job integration tests](https://github.com/qprime/SentinelSender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/tests/job_controller_test.cpp).
+- Sender `d0e837c`. Eight existing focused tests passed on macOS using the simulated controller. They cover fresh Idle after the final acknowledgement, durable completion, controller errors, CLI output, restart and deduplication, and a bounded jog. The process cases need permission to bind a local Unix socket. See the [process tests](https://github.com/qprime/sentinel-sender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/tests/service_process_test.cpp) and [job integration tests](https://github.com/qprime/sentinel-sender/blob/d0e837caea96f3861cde58ac841d7d1608f81639/tests/job_controller_test.cpp).
 - mill_ui `979a76f`. Five focused CLI tests passed through the repository test wrapper. Also ran the real CLI with the shipped machine configuration and PML inputs from the [CLI tests](https://github.com/qprime/mill_ui/blob/979a76f4f1cb341253ae5791076d0e036e53f209/tests/test_cli_integration.py). The valid profile exited `0` and wrote `profile-9.53mm.nc` and `part.pml.svg`. An out-of-bounds profile and a missing roundover tool each exited `3` and wrote the SVG, metrics, and machining summary with zero `.nc` outputs. All three runs had empty stdout. These captures establish the existing compile boundary. The fixed-Z compile is tracked in mill_ui #254.

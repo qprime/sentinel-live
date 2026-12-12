@@ -21,7 +21,7 @@ The sample returns `"outcome": "ready"`. It checks the proposed panel against fi
 
 This optional walkthrough uses the public [mill_ui](https://github.com/qprime/mill_ui) compiler. It produces G-code and an SVG for inspection.
 
-1. In a separate mill_ui checkout, check out [`e5cb275`](https://github.com/qprime/mill_ui/commit/e5cb2751f8a0030c89bb8520a756f2f0d4e924b7). Follow its [build instructions](https://github.com/qprime/mill_ui/blob/e5cb2751f8a0030c89bb8520a756f2f0d4e924b7/README.md#quick-start) using Python 3.12 or newer and build its native CAM extension. If Apple Clang cannot find standard C++ headers, apply the [macOS SDK workaround](https://github.com/qprime/SentinelSender/blob/main/docs/cpp-build.md#macos-sdk-headers) to the Mill UI CMake configure command.
+1. In a separate mill_ui checkout, check out [`e5cb275`](https://github.com/qprime/mill_ui/commit/e5cb2751f8a0030c89bb8520a756f2f0d4e924b7). Follow its [build instructions](https://github.com/qprime/mill_ui/blob/e5cb2751f8a0030c89bb8520a756f2f0d4e924b7/README.md#quick-start) using Python 3.12 or newer and build its native CAM extension. If Apple Clang cannot find standard C++ headers, apply the [macOS SDK workaround](https://github.com/qprime/sentinel-sender/blob/main/docs/cpp-build.md#macos-sdk-headers) to the Mill UI CMake configure command.
 2. Back in this repository, set `MILL_UI` to the absolute path of that checkout. Clear any `MILL_UI_MACHINES_DIR` override to use its shipped machine profile.
 
 ```sh
@@ -41,7 +41,7 @@ The public compiler revision supports this milling example. The [managed pen wor
 - [Submit and reconcile jobs through SentinelSender](src/sentinel_live/submit.py)
 - [Check terminal controller evidence](src/sentinel_live/verify.py)
 
-The [design](docs/design.md) maps component responsibilities. The [operator setup guide](docs/operator-setup.md) documents configured deployments. The [integration tests](docs/contracts/first-plot.md#simulation-and-acceptance) use locally built [SentinelSender](https://github.com/qprime/SentinelSender) and a simulated controller.
+The [design](docs/design.md) maps component responsibilities. The [operator setup guide](docs/operator-setup.md) documents configured deployments. The [integration tests](docs/contracts/first-plot.md#simulation-and-acceptance) use locally built [SentinelSender](https://github.com/qprime/sentinel-sender) and a simulated controller.
 
 ## Development
 

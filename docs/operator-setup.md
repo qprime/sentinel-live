@@ -1,6 +1,6 @@
 # Operator setup
 
-Live evaluates the recorded setup and binds approval to the selected machine and exact artifacts. [SentinelSender](https://github.com/qprime/SentinelSender) owns controller communication and machine execution. Follow [its deployment guide](https://github.com/qprime/SentinelSender/blob/main/docs/pi-deployment.md) to configure your own host and service. Use the [offline examples](../README.md#try-it-without-a-cnc) for portfolio review.
+Live evaluates the recorded setup and binds approval to the selected machine and exact artifacts. [SentinelSender](https://github.com/qprime/sentinel-sender) owns controller communication and machine execution. Follow [its deployment guide](https://github.com/qprime/sentinel-sender/blob/main/docs/pi-deployment.md) to configure your own host and service. Use the [offline examples](../README.md#try-it-without-a-cnc) for portfolio review.
 
 ## Select a machine
 
