@@ -18,7 +18,7 @@ The [roadmap](docs/roadmap.md) starts with a pen-drawn rectangle in simulation a
 The planned Live package targets Python 3.11 or newer. Its external tools are installed separately and invoked through their public interfaces.
 
 - [mill_ui](https://github.com/qprime/mill_ui) compiles Panel Markup Language (PML) to G-code and produces SVG blueprints.
-- [SentinelSender](https://github.com/qprime/SentinelSender) runs jobs and machine commands and reports controller state.
+- [SentinelSender](https://github.com/qprime/sentinel-sender) runs jobs and machine commands and reports controller state.
 - [grblsim](https://github.com/qprime/sim) provides a GRBL simulator for development.
 
 ## Offline use
