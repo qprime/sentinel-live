@@ -1,5 +1,7 @@
 # Sentinel Live
 
+[Compare two layouts and follow the approval checks](https://qprime.github.io/sentinel-live/) · [Engineering decisions and techniques](https://qprime.github.io/sentinel-live/#engineering)
+
 Sentinel Live is a Python coordinator for CNC jobs and machine commands. A conversational agent can supply a Panel Markup Language (PML) design or select a command from a catalog. Live invokes the compiler, binds operator approval to the exact artifacts and target, then checks SentinelSender's result.
 
 ## Try it without a CNC
